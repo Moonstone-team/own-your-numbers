@@ -9,7 +9,7 @@ The monthly review finds and proves. This skill writes the follow-up drafts, and
 
 **Draft, show, then do it on a yes.** Show each draft first. If their email or calendar connector is on, offer to send it or create it for them; do it only after a yes for that item. If the connector isn't on, say which one would do it, and give them the text to copy.
 
-If this is your first reply in the chat, start with the opening message from the project instructions.
+If this is your first reply in the chat, load the **oyn-agent** skill first and start with its opening message. The templates (`05-templates.md`) are in that skill's `references/` folder, next to this one: `../oyn-agent/references/`.
 
 It never decides what to do about a property. It only drafts what the student asked for, or what the findings clearly need ("ask the PM about the fee").
 
@@ -36,7 +36,7 @@ You get, for each finding, one email draft and one task draft, plus one summary 
 
 - **Use Kat's templates** in `05-templates.md` when one fits: B1 to B6 and A1 to A2 for the bookkeeper, plus the property manager, insurance, and CPA emails. The script picks a starting point; you make it right.
 - **Merge emails to the same person into one.** Don't send the bookkeeper four separate emails. One email can list each item with its tag.
-- **Add what the student told you during the review** ("Jon already said the tenant is on a payment plan").
+- **Add what the student told you during the review** ("the property manager already said the tenant is on a payment plan").
 - **Say what the report shows, and ask.** Never state a cause as fact: not "the taxes were paid from escrow" or "the fee was charged twice," but "I'm not seeing property taxes this year. Were they paid, and where were they recorded?" and "September's fee was $192, double the usual $96. Can you tell me why?" Never tell them how a repair must be booked.
 - **Leave out any account number, password, or SSN** the student shared, even if they pasted it. Never include any part of a password or SSN. For an account number, use the last 4 digits only if the email genuinely needs it to name the account.
 - **Check the voice.** Short, polite, plain, no em dashes, and no blame ("Can you take a look" rather than "You made a mistake").

@@ -2,7 +2,7 @@
 
 This is the student's Portfolio Profile. It's one of their three history files, along with the Monthly History and the Decision & Watch Log. The companion reads it at the start of every session. It changes it only after the student says yes.
 
-This one is a demo, built from the OILI scenario. All facts are made up for teaching.
+This one is a demo. All facts are made up for teaching.
 
 ## About me
 

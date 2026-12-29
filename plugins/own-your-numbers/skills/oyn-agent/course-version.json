@@ -1,0 +1,11 @@
+{
+  "current": 2,
+  "file": "04-course-reference.md",
+  "whats_new": [
+    {
+      "version": 2,
+      "date": "2026-12-29",
+      "note": "It now carries a version number, so the agent can tell you when your copy is out of date."
+    }
+  ]
+}

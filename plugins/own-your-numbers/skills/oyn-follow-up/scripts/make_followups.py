@@ -5,7 +5,7 @@ Every draft is tagged with the finding it came from. Nothing is sent or created 
 Usage:
   python make_followups.py NAME-findings.json [more findings.json ...] [--names names.json] [--due-days 7] [--out followups.json]
 
---names is optional JSON: {"student": "Ana", "bookkeeper": "Maria", "pm": "Jon", "vendor": "City Water"}
+--names is optional JSON: {"student": "NAME", "bookkeeper": "NAME", "pm": "NAME", "vendor": "City Water"}
 Drafts state only what the numbers show and ask about causes; they never assert a cause the student hasn't confirmed.
 """
 import argparse

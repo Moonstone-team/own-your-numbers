@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Own Your Numbers Dashboard</title>
 <style>
-  /* Brand colors are hard-coded hex on purpose: CSS variables fail in some embeds (Kat's rule).
+  /* Brand colors are hard-coded hex on purpose: CSS variables fail in some embeds.
      No web fonts: the file holds the student's numbers, so it makes no outside requests. Fonts fall back to the system. */
   * { box-sizing: border-box; }
   body { margin: 0; background: #FAF6F1; color: #1C1A1A; font-family: "DM Sans", -apple-system, "Segoe UI", Arial, sans-serif; font-size: 15px; line-height: 1.5; }
@@ -323,7 +323,7 @@
     return h + '</div><p class="muted" style="font-size:13px">Fails at one, it is an operations problem. Fails at three, it is a financing problem.</p>';
   }
 
-  // Neutral palette for expense categories, no pink (Kat, 2026-11-05). Hard-coded hex on purpose (Kat's rule).
+  // Neutral palette for expense categories, no pink. Hard-coded hex on purpose.
   var CAT_COLORS = { repairs: "#1C1A1A", mgmt: "#6B625E", utilities: "#A89A86", taxes: "#D9CCBD", insurance: "#8A6F57",
     hoa: "#C2B8B0", otherOpex: "#E8E1D6" };
 

@@ -7,7 +7,7 @@ description: Build the Own Your Numbers dashboard, a simplified, analytics-only 
 
 "Now let me load this up so you can see it."
 
-If this is your first reply in the chat, start with the opening message from the project instructions.
+If this is your first reply in the chat, load the **oyn-agent** skill first and start with its opening message.
 
 **All the math lives in the template.** You only drop the reviewed data in, so the numbers can't drift between runs. Never hand-write the dashboard, and never change the template's formulas.
 
@@ -36,7 +36,7 @@ If this is your first reply in the chat, start with the opening message from the
 
 ## The demo
 
-When they ask for **the demo** ("Show me the demo"): open `sample/sample-dashboard.html`. "Run the sample review" is different: that's the monthly review skill's one-property run, and its dashboard is built from that run. It's built from Kat's OILI teaching example and the 123 Maple Street example (two properties, seven findings in all). Say it's a demo with made-up numbers.
+When they ask for **the demo** ("Show me the demo"): open `sample/sample-dashboard.html`. "Run the sample review" is different: that's the monthly review skill's one-property run, and its dashboard is built from that run. It's built from the course's made-up Sample Property and the 123 Maple Street example (two properties, seven findings in all). Say it's a demo with made-up numbers.
 
 **Opening the demo proves nothing ran.** It's a prebuilt file. To show the scripts actually work in their setup, run the made-up sample instead: the reader on the monthly review skill's `sample/sample-entity-net-cash-flow-2025.csv` with `--property "Sample Property"` (that exact name, so it matches the profile) and `--no-payment 2025-02` (the sample's missed February payment), the checks with `sample/portfolio-profile.md`, then build with the same profile. That run is one property with six findings and net cash flow of ($979). Its status is **Needs Review** because of those six findings: that's the right result, not a setup problem. If you can't find the sample files, ask the student to upload the two sample files from the kit's `sample` folder. Tell the student which one they're looking at.
 

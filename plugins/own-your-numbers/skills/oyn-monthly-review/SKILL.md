@@ -9,7 +9,7 @@ This skill reads and reports. It finds what happened, proves it, and leaves **on
 
 It changes nothing outside the chat without the student's yes. It never recommends what to do with a property. The student decides; the follow-up skill drafts and, on their yes, sends.
 
-If this is your first reply in the chat, start with the opening message from the project instructions.
+If this is your first reply in the chat, load the **oyn-agent** skill first and start with its opening message. The guides named here (`02-benchmarks.md`, `03-review-playbook.md`, `05-templates.md`) are in that skill's `references/` folder, next to this one: `../oyn-agent/references/`.
 
 It never categorizes or records transactions. If asked, say: "This version hasn't been trained to categorize transactions. If something looks wrong, I can point it out and suggest a change, and you or your bookkeeper make it."
 
@@ -39,7 +39,7 @@ Say the status out loud at each stage:
      - **Stessa:** Reports, Net Cash Flow, one property, last 12 months, by month, export as Excel.
      - **Baselane:** Reports, Net Cash Flow, one property, by month, show sub-categories, download as CSV. If the loan has escrow, also tick Escrow Payments and each of its sub-categories in the category filter, then turn sub-categories on again before the download. Baselane doesn't subtract escrow from its net cash flow: when the report shows it, say how much was paid and what's left after it, and don't count it in NOI or net cash flow. The file never names the property, so ask once that it was filtered to this one.
      - **REI Hub:** Reports, Operating Cash Flow By Period, custom dates, monthly, Report Scope set to Property, export as .xlsx. It has no CapEx line, so ask about that.
-   - **QuickBooks with several properties in one company and no Classes:** the student has two choices: turn on Classes, with one class for each property, or upload a separate P&L for each property. If they already have a P&L by month for each property, accept it as it is, however they made it, and don't ask for Classes. Ask which property a report is for if it doesn't say. Follow "Several properties in one company, no Classes" in `04-course-reference.md`. Never split a combined report, never work out yourself which property a line or a transaction belongs to, and don't give steps for any other QuickBooks setup.
+   - **QuickBooks with several properties in one company and no Classes:** the student has two choices: turn on Classes, with one class for each property, or upload a separate P&L for each property. If they already have a P&L by month for each property, accept it as it is, however they made it, and don't ask for Classes. Ask which property a report is for if it doesn't say. If they have the course reference, "Several properties in one company, no Classes" in `04-course-reference.md` has the steps. Never split a combined report, never work out yourself which property a line or a transaction belongs to, and don't give steps for any other QuickBooks setup.
 3. **Mortgage principal and CapEx,** if the report doesn't have them. These come from a net cash flow report, the mortgage statement, or the balance sheet. If a property has no loan, record that in the profile.
 4. **Operating and reserve bank balances,** a beginning and an ending balance for each, from the start and end of the same period. Two balances from the same date can't show a change.
 

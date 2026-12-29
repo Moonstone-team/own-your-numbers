@@ -904,7 +904,7 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
                 bills=None):
     """basis: "cash" or "accrual", only after the student confirmed it. rent_account: the income line the student
     confirmed is the rent, when no account is named rent. bills: "no" when the student said they don't enter bills or
-    invoices. Cash and accrual reports then show the same numbers, so the basis doesn't matter (Kat, 2026-12-15)."""
+    invoices. Cash and accrual reports then show the same numbers, so the basis doesn't matter."""
     if bills not in (None, "yes", "no"):
         raise ValueError("bills must be 'yes' or 'no'")
     raw, software, export_notes = adapt(load_rows(path, sheet, property_name))
@@ -1107,8 +1107,7 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
             gname = tm.group(2).strip().lower()
             idx = next((k for k in range(len(stack) - 1, -1, -1) if stack[k]["name"].lower() == gname), None)
             # A parent account with its own amounts (QuickBooks prints it as an account line, then its
-            # sub-accounts, then "Total for" it). Its total is its own amounts plus everything under it (Kat,
-            # 2026-12-14: this layout does happen).
+            # sub-accounts, then "Total for" it). Its total is its own amounts plus everything under it.
             pos = next((k for k in range(len(accounts) - 1, -1, -1) if accounts[k]["account"].lower() == gname
                         and accounts[k].get("_indent") is not None and indent is not None
                         and accounts[k]["_indent"] == indent), None) if idx is None else None
