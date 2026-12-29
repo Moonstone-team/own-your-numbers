@@ -1,0 +1,12 @@
+{
+  "name": "own-your-numbers",
+  "owner": { "name": "Beyond Just Numbers" },
+  "description": "The Own Your Numbers Agent for real estate investors.",
+  "plugins": [
+    {
+      "name": "own-your-numbers",
+      "source": "./plugins/own-your-numbers",
+      "description": "Run your monthly review, draft follow-ups and see a dashboard of what your properties make."
+    }
+  ]
+}

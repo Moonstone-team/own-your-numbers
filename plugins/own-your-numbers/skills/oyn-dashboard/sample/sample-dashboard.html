@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Own Your Numbers Dashboard</title>
+<style>
+  /* Brand colors are hard-coded hex on purpose: CSS variables fail in some embeds (Kat's rule).
+     No web fonts: the file holds the student's numbers, so it makes no outside requests. Fonts fall back to the system. */
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #FAF6F1; color: #1C1A1A; font-family: "DM Sans", -apple-system, "Segoe UI", Arial, sans-serif; font-size: 15px; line-height: 1.5; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1, h2 { font-family: Montserrat, "Arial Black", "Segoe UI Black", Arial, sans-serif; font-weight: 900; text-transform: uppercase; line-height: 1.15; color: #1C1A1A; }
+  h3, .big { font-family: "DM Sans", -apple-system, "Segoe UI", Arial, sans-serif; font-weight: 700; color: #1C1A1A; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 28px 0 12px; }
+  h3 { font-size: 16px; margin: 0 0 8px; }
+  .sub { color: #555555; font-size: 13px; }
+  .head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: flex-end; background: #D00138; color: #FFFFFF; border-radius: 12px; padding: 20px 22px; }
+  .head h1, .head .sub { color: #FFFFFF; }
+  .pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+  .st-Complete { background: #4A9E6F; color: #FFFFFF; } .st-Ready { background: #EFE7DE; color: #1C1A1A; }
+  .st-Needs { background: #D4A543; color: #1C1A1A; } .st-Waiting { background: #F3ECE4; color: #1C1A1A; border: 1px solid #E4DAD1; }
+  .st-Unverified { background: #FFFFFF; color: #1C1A1A; border: 2px solid #1C1A1A; }
+  .stamp { margin-top: 6px; font-size: 12px; color: #1C1A1A; background: #F3ECE4; border: 1px solid #E4DAD1; border-radius: 4px; padding: 3px 8px; display: inline-block; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 18px 0 6px; }
+  .tab, .prop { border: 1px solid #E4DAD1; background: #FFFFFF; color: #1C1A1A; padding: 7px 14px; border-radius: 999px; cursor: pointer; font: inherit; font-size: 14px; }
+  .tab.on, .prop.on { background: #1C1A1A; color: #FFFFFF; border-color: #1C1A1A; }
+  .props { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
+  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); }
+  .grid2 { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+  .card { background: #FFFFFF; border-radius: 8px; box-shadow: 0 1px 3px rgba(28,26,26,0.08); padding: 14px 16px; }
+  .kpi { border-top: 3px solid #E4DAD1; }
+  .kpi .lab { text-transform: uppercase; letter-spacing: .04em; font-size: 11px; color: #555555; }
+  .kpi .big { font-size: 22px; margin-top: 2px; }
+  .kpi .small { font-size: 12px; color: #555555; }
+  .neg { color: #C75050; } .pos { color: #4A9E6F; }
+  .chase { background: #1C1A1A; color: #FFFFFF; border-radius: 8px; padding: 16px 18px; }
+  .chase h3 { color: #E4DAD1; font-family: "DM Sans", Arial, sans-serif; text-transform: uppercase; font-size: 12px; letter-spacing: .06em; }
+  .chase p { margin: 4px 0; }
+  .ladder { display: flex; flex-direction: column; gap: 8px; }
+  .step { display: flex; gap: 10px; align-items: flex-start; }
+  .dot.na { background: #A89A86; }
+  .dot { flex: 0 0 22px; height: 22px; border-radius: 50%; color: #FFFFFF; font-weight: 700; font-size: 13px; display: flex; align-items: center; justify-content: center; }
+  .ok { background: #4A9E6F; } .no { background: #C75050; }
+  .find { border-left: 4px solid #E4DAD1; }
+  .find.creep { border-left-color: #D4A543; } .find.jump { border-left-color: #C75050; }
+  .find.repeat { border-left-color: #6B625E; } .find.missing { border-left-color: #1C1A1A; } .find.good { border-left-color: #4A9E6F; }
+  .badge { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 4px; margin-right: 6px; text-transform: uppercase; letter-spacing: .04em; }
+  .b-creep { background: #D4A543; color: #1C1A1A; } .b-jump { background: #C75050; color: #FFFFFF; }
+  .b-repeat { background: #6B625E; color: #FFFFFF; } .b-missing { background: #1C1A1A; color: #FFFFFF; }
+  .b-other { background: #EFE7DE; color: #1C1A1A; } .b-good { background: #4A9E6F; color: #FFFFFF; }
+  .find p { margin: 6px 0; } .find .src { font-size: 12px; color: #555555; }
+  /* A long account name with no spaces must wrap, or it widens the whole page on a phone. */
+  .find, .find b, .find p, .card li, .chase p, .hl-note { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
+  .dq th:first-child, .dq td:first-child { white-space: normal; overflow-wrap: anywhere; word-break: break-word; min-width: 120px; max-width: 55vw; }
+  .scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: 8px; box-shadow: 0 1px 3px rgba(28,26,26,0.08); }
+  table { border-collapse: collapse; width: 100%; background: #FFFFFF; font-size: 13px; }
+  th, td { padding: 7px 9px; text-align: right; white-space: nowrap; border-bottom: 1px solid #F3ECE4; }
+  th { background: #F3ECE4; color: #1C1A1A; font-weight: 700; position: sticky; top: 0; }
+  th:first-child, td:first-child { text-align: left; position: sticky; left: 0; background: #FFFFFF; z-index: 1; }
+  th:first-child { background: #F3ECE4; z-index: 2; }
+  tr.sum td { font-weight: 700; background: #EFE7DE; } tr.sum td:first-child { background: #EFE7DE; }
+  tr.acct td:first-child { padding-left: 22px; color: #555555; }
+  td.hl-creep { background: #F6E7BF; } td.hl-jump { background: #EAD9C4; } td.hl-repeat { background: #E3DBD3; }
+  td.hl-missing { background: #EAE3DC; outline: 2px dashed #1C1A1A; outline-offset: -3px; }
+  td.flag { color: #C75050; font-weight: 700; }
+  td.hl { cursor: pointer; } td.hl:focus { outline: 3px solid #1C1A1A; outline-offset: -3px; }
+  .hl-note { margin: 8px 0; font-size: 14px; border-left: 4px solid #6B625E; position: sticky; bottom: 8px; z-index: 3; box-shadow: 0 2px 10px rgba(28,26,26,0.18); }
+  .scroll-hint { font-size: 12px; color: #555555; margin: 4px 0; }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: #555555; margin: 8px 0; }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -2px; margin-right: 4px; }
+  ul.clean { margin: 6px 0; padding-left: 18px; }
+  .muted { color: #555555; }
+  .foot { margin-top: 36px; padding-top: 14px; border-top: 1px solid #E4DAD1; font-size: 12px; color: #555555; }
+  .hidden { display: none; }
+  .donut-wrap { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; }
+  .donut-wrap svg { flex: 0 1 220px; max-width: 220px; min-width: 0; }
+  .dleg { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+  .dleg div { display: flex; align-items: center; gap: 8px; }
+  .dleg .nm { flex: 1; } .dleg .amt { font-variant-numeric: tabular-nums; color: #555555; }
+  .dleg i { width: 12px; height: 12px; border-radius: 3px; flex: 0 0 12px; }
+  .chart-key { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: #555555; margin: 2px 0 6px; }
+  .chart-key i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
+  td.num, th.num { font-variant-numeric: tabular-nums; }
+  svg text { font-family: "DM Sans", Arial, sans-serif; }
+  @media (max-width: 560px) { h1 { font-size: 23px; } .kpi .big { font-size: 19px; } .wrap { padding: 16px 12px 40px; }
+    /* Keep the sticky line names narrow on phones so the month cells beside them stay visible and tappable. */
+    th:first-child, td:first-child { white-space: normal; min-width: 104px; max-width: 128px; }
+    tr.acct td:first-child { padding-left: 14px; } }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+
+<!-- The agent replaces only the JSON below. All math lives in this file so the numbers never drift between runs. -->
+<script id="oyn-data" type="application/json">{"meta":{"title":"December 2025 Monthly Review","period":"2025-01 to 2025-12","generated":"2026-12-14","status":"Needs Review","nextReview":"January 18. Bring the December P&L by month, the mortgage statement, and both bank balances."},"portfolio":{"reserves":{"operating":null,"reserve":5000,"target":5000},"freedom":{"lean":4000,"mid":6500,"fat":10000}},"properties":[{"name":"Sample Property","months":[{"m":"2025-01","rent":1123.0,"otherIncome":null,"repairs":229.0,"mgmt":112.0,"utilities":51.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":295.0,"principal":60.0,"capex":0.0},{"m":"2025-02","rent":1123.0,"otherIncome":null,"repairs":579.0,"mgmt":112.0,"utilities":52.0,"taxes":null,"insurance":984.0,"hoa":null,"otherOpex":null,"interest":null,"principal":0.0,"capex":3204.0},{"m":"2025-03","rent":1123.0,"otherIncome":null,"repairs":950.0,"mgmt":112.0,"utilities":111.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":294.0,"principal":60.0,"capex":0.0},{"m":"2025-04","rent":1123.0,"otherIncome":null,"repairs":150.0,"mgmt":112.0,"utilities":51.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":294.0,"principal":60.0,"capex":0.0},{"m":"2025-05","rent":1200.0,"otherIncome":null,"repairs":null,"mgmt":96.0,"utilities":114.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":294.0,"principal":60.0,"capex":0.0},{"m":"2025-06","rent":1200.0,"otherIncome":null,"repairs":250.0,"mgmt":96.0,"utilities":49.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":293.0,"principal":61.0,"capex":0.0},{"m":"2025-07","rent":1200.0,"otherIncome":null,"repairs":null,"mgmt":96.0,"utilities":55.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":293.0,"principal":61.0,"capex":0.0},{"m":"2025-08","rent":1200.0,"otherIncome":null,"repairs":425.0,"mgmt":96.0,"utilities":54.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":293.0,"principal":61.0,"capex":0.0},{"m":"2025-09","rent":1200.0,"otherIncome":null,"repairs":null,"mgmt":192.0,"utilities":117.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":293.0,"principal":62.0,"capex":0.0},{"m":"2025-10","rent":1200.0,"otherIncome":null,"repairs":250.0,"mgmt":96.0,"utilities":75.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":292.0,"principal":62.0,"capex":0.0},{"m":"2025-11","rent":1200.0,"otherIncome":null,"repairs":100.0,"mgmt":96.0,"utilities":150.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":292.0,"principal":62.0,"capex":0.0},{"m":"2025-12","rent":200.0,"otherIncome":null,"repairs":300.0,"mgmt":96.0,"utilities":562.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":292.0,"principal":63.0,"capex":0.0}],"accounts":[{"account":"Rental Income","bucket":"rent","values":[1123.0,1123.0,1123.0,1123.0,1200.0,1200.0,1200.0,1200.0,1200.0,1200.0,1200.0,200.0]},{"account":"Management Fee","bucket":"mgmt","values":[112.0,112.0,112.0,112.0,96.0,96.0,96.0,96.0,192.0,96.0,96.0,96.0]},{"account":"Insurance Expense","bucket":"insurance","values":[null,984.0,null,null,null,null,null,null,null,null,null,null]},{"account":"Property Taxes","bucket":"taxes","values":[null,null,null,null,null,null,null,null,null,null,null,null]},{"account":"Water","bucket":"utilities","values":[51.0,52.0,49.0,51.0,52.0,49.0,55.0,54.0,55.0,75.0,150.0,500.0]},{"account":"Waste Removal Service","bucket":"utilities","values":[null,null,62.0,null,62.0,null,null,null,62.0,null,null,62.0]},{"account":"Mortgage Interest","bucket":"interest","values":[295.0,null,294.0,294.0,294.0,293.0,293.0,293.0,293.0,292.0,292.0,292.0]},{"account":"Mortgage Principal","bucket":"principal","values":[60.0,0.0,60.0,60.0,60.0,61.0,61.0,61.0,62.0,62.0,62.0,63.0]},{"account":"CapEx","bucket":"capex","values":[0.0,3204.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]},{"account":"Other Maintenance Supplies","bucket":"repairs","repairType":"general","values":[229.0,254.0,110.0,null,null,null,null,null,null,null,null,null]},{"account":"Maintenance Work Order","bucket":"repairs","repairType":"general","values":[null,250.0,null,null,null,100.0,null,null,null,null,100.0,null]},{"account":"Plumbing Repairs","bucket":"repairs","repairType":"plumbing","values":[null,75.0,840.0,150.0,null,150.0,null,425.0,null,250.0,null,300.0]}],"findings":[{"pattern":"repeat","line":"Plumbing repairs","months":["2025-02","2025-03","2025-04","2025-06","2025-08","2025-10","2025-12"],"what":"Plumbing repairs in 7 of 12 months, $2,190 in total.","causes":"Possibly something at the end of its life, being paid for in pieces.","ask":"Get a quote to fix or replace the plumbing system as a whole, and ask your bookkeeper how a replacement should be recorded.","evidenceNeeded":"The invoices for each repair, with what was fixed.","who":"a contractor, through the property manager","severity":"high","cells":{"targets":[{"bucket":"repairs","repairType":"plumbing"}],"months":["2025-02","2025-03","2025-04","2025-06","2025-08","2025-10","2025-12"]},"stillHappening":true,"atStake":2190,"observation":"Plumbing repairs in 7 of 12 months, $2,190 in total.","possibleCause":"Possibly something at the end of its life, being paid for in pieces.","id":"F1","source":"sample-entity-net-cash-flow-2025.csv, 2025-01 to 2025-12"},{"pattern":"missing","line":"Property taxes","months":["2025-01","2025-12"],"escrowed":true,"what":"Property taxes never appear in these 12 months.","causes":"Possibly paid from escrow and not moved to the P&L (the escrow true-up), recorded somewhere else, or not paid. The P&L alone doesn't show which.","ask":"The loan escrows property taxes. Can you check whether they were paid in this period and how that was recorded? The escrow activity on the mortgage statement shows it (email B2).","evidenceNeeded":"The mortgage statement's escrow activity, or the tax bill and receipt.","who":"bookkeeper","severity":"high","cells":{"targets":[{"bucket":"taxes"}],"months":["2025-01","2025-02","2025-03","2025-04","2025-05","2025-06","2025-07","2025-08","2025-09","2025-10","2025-11","2025-12"]},"stillHappening":true,"atStake":1250,"observation":"Property taxes never appear in these 12 months.","possibleCause":"Possibly paid from escrow and not moved to the P&L (the escrow true-up), recorded somewhere else, or not paid. The P&L alone doesn't show which.","id":"F2","source":"sample-entity-net-cash-flow-2025.csv, 2025-01 to 2025-12"},{"pattern":"jump","line":"Rent","months":["2025-12"],"what":"Rent came in at $200 in Dec 2025. It had been $1,200 a month. The management fee that month was $96, 48% of the rent recorded; the agreement says 8%. The owner statement shows what the fee was charged on.","causes":"Possibly a tenant who didn't pay or paid partly, a property manager disbursement that wasn't split between income and expenses, or a vacancy.","ask":"Ask the property manager or bookkeeper what happened to the rest.","evidenceNeeded":"The rent roll or owner statement for Dec 2025.","who":"property manager or bookkeeper","severity":"high","cells":{"targets":[{"bucket":"rent"}],"months":["2025-12"]},"stillHappening":true,"atStake":1000,"observation":"Rent came in at $200 in Dec 2025. It had been $1,200 a month.","possibleCause":"Possibly a tenant who didn't pay or paid partly, a property manager disbursement that wasn't split between income and expenses, or a vacancy.","id":"F3","source":"sample-entity-net-cash-flow-2025.csv, 2025-01 to 2025-12"},{"pattern":"creep","line":"Water","months":["2025-10","2025-12"],"what":"Water was about $52 a month through Sep 2025, then $75, $150, $500.","causes":"Possibly a leak, a running toilet, or tenant use.","ask":"Call the utility company and send someone to check for a leak.","evidenceNeeded":"The bills for those months, with usage and rate.","who":"the vendor or utility company","severity":"high","cells":{"targets":[{"bucket":"utilities","account":"Water"}],"months":["2025-10","2025-11","2025-12"]},"stillHappening":true,"atStake":566,"observation":"Water was about $52 a month through Sep 2025, then $75, $150, $500.","possibleCause":"Possibly a leak, a running toilet, or tenant use.","id":"F4","source":"sample-entity-net-cash-flow-2025.csv, 2025-01 to 2025-12"},{"pattern":"missing","line":"Mortgage payment","months":["2025-02"],"what":"No mortgage interest or principal in Feb 2025. That's 11 payments in 12 months.","causes":"Possibly a missed payment, or a payment recorded in the wrong place.","ask":"Check the mortgage statement for that month.","evidenceNeeded":"The mortgage statement for those months.","who":"bookkeeper or lender","severity":"high","cells":{"targets":[{"bucket":"interest"},{"bucket":"principal"}],"months":["2025-02"]},"stillHappening":false,"atStake":354,"observation":"No mortgage interest or principal in Feb 2025. That's 11 payments in 12 months.","possibleCause":"Possibly a missed payment, or a payment recorded in the wrong place.","id":"F5","source":"sample-entity-net-cash-flow-2025.csv, 2025-01 to 2025-12"},{"pattern":"jump","line":"Management","months":["2025-09"],"what":"The management fee was $192 in Sep 2025. It had been about $96 a month since May 2025.","causes":"Not explained by the report. Possibly charged twice (for example after a tenant payment bounced and was charged again), or a one-off fee.","ask":"Ask the property manager whether the fee was charged twice.","evidenceNeeded":"The owner statement for Sep 2025, showing each fee.","who":"property manager","severity":"medium","cells":{"targets":[{"bucket":"mgmt"}],"months":["2025-09"]},"stillHappening":false,"atStake":96,"observation":"The management fee was $192 in Sep 2025. In most other months it was about $96.","possibleCause":"Not explained by the report. Possibly charged twice (for example after a tenant payment bounced and was charged again), or a one-off fee.","id":"F6","source":"sample-entity-net-cash-flow-2025.csv, 2025-01 to 2025-12"}],"goodNews":[{"line":"Management","what":"Management dropped from about 10% to 8% of rent starting May 2025.","note":"That one's good news. Only the ratio shows it."}],"ratios":[{"line":"Repairs and maintenance","amount":3233.0,"pctOfIncome":0.2469,"underwrote":0.1,"benchmark":"5% to 10%, up to 15% for older homes","flag":true},{"line":"Management","amount":1312.0,"pctOfIncome":0.1002,"underwrote":0.1,"agreement":0.08,"benchmark":"8% to 10%","flag":false},{"line":"Utilities","amount":1441.0,"pctOfIncome":0.1101,"underwrote":0.05,"flag":true},{"line":"Insurance","amount":984.0,"pctOfIncome":0.0752,"flag":false},{"line":"Total operating expenses","amount":6970.0,"pctOfIncome":0.5324,"benchmark":"35% to 50%","flag":true}],"notes":["Operating cash flow was $2,225, and net cash flow was ($979) only because of $3,204 of CapEx. The reported reserve balance ($5,000) is larger than the bill. Was it a one-time event or a pattern?"],"trendSignals":[],"cashFlow":{"ocfVerified":true,"ncfVerified":true,"reason":null,"months":{"2025-01":{"principal":"reported","capex":"reported"},"2025-02":{"principal":"reported","capex":"reported"},"2025-03":{"principal":"reported","capex":"reported"},"2025-04":{"principal":"reported","capex":"reported"},"2025-05":{"principal":"reported","capex":"reported"},"2025-06":{"principal":"reported","capex":"reported"},"2025-07":{"principal":"reported","capex":"reported"},"2025-08":{"principal":"reported","capex":"reported"},"2025-09":{"principal":"reported","capex":"reported"},"2025-10":{"principal":"reported","capex":"reported"},"2025-11":{"principal":"reported","capex":"reported"},"2025-12":{"principal":"reported","capex":"reported"}},"principal":["reported","reported","reported","reported","reported","reported","reported","reported","reported","reported","reported","reported"],"capex":["reported","reported","reported","reported","reported","reported","reported","reported","reported","reported","reported","reported"],"missing":{"principal":[],"capex":[]}},"increased":[{"line":"Repairs and maintenance","month":"2025-12","amount":300.0,"priorAverage":116.67},{"line":"Utilities","month":"2025-12","amount":562.0,"priorAverage":114.0}],"quality":{"source":{"file":"sample-entity-net-cash-flow-2025.csv","period":"2025-01 to 2025-12","months":12,"basis":null,"basisFrom":"cash flow report","extras":null,"id":"b01505958048","runId":"3c03ba9fd514","tiedOut":true,"controls":{"income":true,"expenses":true,"cashFlow":true},"certified":{"noi":true,"netIncome":true,"operatingCashFlow":true,"netCashFlow":true}},"status":"Ready","unverified":false,"checks":[{"check":"Group total: Income","result":"pass","detail":""},{"check":"Group total: Professional Fees","result":"pass","detail":""},{"check":"Group total: Repairs and Maintenance","result":"pass","detail":""},{"check":"Group total: Taxes & Insurance","result":"pass","detail":""},{"check":"Group total: Utilities","result":"pass","detail":""},{"check":"Group total: Expenses","result":"pass","detail":""},{"check":"Group total: Interest Expense","result":"pass","detail":""},{"check":"Group total: Other Expenses","result":"pass","detail":""},{"check":"Recomputed Gross profit","result":"pass","detail":"Matches the report (13,092 for the period)"},{"check":"Recomputed Net operating income","result":"pass","detail":"Matches the report (6,122 for the period)"},{"check":"Recomputed Net income","result":"pass","detail":"Matches the report (2,897 for the period)"},{"check":"Recomputed Operating cash flow","result":"pass","detail":"Matches the report (2,225 for the period)"},{"check":"Recomputed Net cash flow","result":"pass","detail":"Matches the report (-979 for the period)"}],"warnings":[],"mapping":[{"account":"Rental Income","group":"Income","bucket":"rent"},{"account":"Management Fee","group":"Expenses / Professional Fees","bucket":"mgmt"},{"account":"Maintenance Work Order","group":"Expenses / Repairs and Maintenance","bucket":"repairs"},{"account":"Other Maintenance Supplies","group":"Expenses / Repairs and Maintenance","bucket":"repairs"},{"account":"Plumbing Repairs","group":"Expenses / Repairs and Maintenance","bucket":"repairs"},{"account":"Insurance Expense","group":"Expenses / Taxes & Insurance","bucket":"insurance"},{"account":"Property Taxes","group":"Expenses / Taxes & Insurance","bucket":"taxes"},{"account":"Water","group":"Expenses / Utilities","bucket":"utilities"},{"account":"Waste Removal Service","group":"Expenses / Utilities","bucket":"utilities"},{"account":"Mortgage Interest","group":"Other Expenses / Interest Expense","bucket":"interest"},{"account":"Mortgage Principal","group":"","bucket":"principal"},{"account":"CapEx","group":"","bucket":"capex"}]}},{"name":"123 Maple","months":[{"m":"2025-01","rent":1500.0,"otherIncome":null,"repairs":null,"mgmt":124.0,"utilities":55.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":455.0,"principal":93.0,"capex":null},{"m":"2025-02","rent":1500.0,"otherIncome":null,"repairs":310.0,"mgmt":124.0,"utilities":58.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":454.0,"principal":94.0,"capex":null},{"m":"2025-03","rent":1500.0,"otherIncome":null,"repairs":null,"mgmt":124.0,"utilities":62.0,"taxes":null,"insurance":1200.0,"hoa":null,"otherOpex":null,"interest":453.0,"principal":95.0,"capex":null},{"m":"2025-04","rent":1500.0,"otherIncome":null,"repairs":425.0,"mgmt":124.0,"utilities":60.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":452.0,"principal":96.0,"capex":null},{"m":"2025-05","rent":1500.0,"otherIncome":null,"repairs":null,"mgmt":124.0,"utilities":75.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":451.0,"principal":97.0,"capex":null},{"m":"2025-06","rent":1500.0,"otherIncome":null,"repairs":340.0,"mgmt":124.0,"utilities":82.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":450.0,"principal":98.0,"capex":null},{"m":"2025-07","rent":1500.0,"otherIncome":null,"repairs":610.0,"mgmt":124.0,"utilities":95.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":449.0,"principal":99.0,"capex":1400.0},{"m":"2025-08","rent":1500.0,"otherIncome":null,"repairs":null,"mgmt":124.0,"utilities":140.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":448.0,"principal":100.0,"capex":null},{"m":"2025-09","rent":1500.0,"otherIncome":null,"repairs":500.0,"mgmt":124.0,"utilities":210.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":447.0,"principal":101.0,"capex":null},{"m":"2025-10","rent":1500.0,"otherIncome":null,"repairs":515.0,"mgmt":124.0,"utilities":385.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":446.0,"principal":102.0,"capex":null},{"m":"2025-11","rent":1500.0,"otherIncome":null,"repairs":null,"mgmt":124.0,"utilities":520.0,"taxes":2400.0,"insurance":null,"hoa":null,"otherOpex":null,"interest":445.0,"principal":103.0,"capex":null},{"m":"2025-12","rent":1500.0,"otherIncome":null,"repairs":null,"mgmt":124.0,"utilities":540.0,"taxes":null,"insurance":null,"hoa":null,"otherOpex":null,"interest":444.0,"principal":104.0,"capex":null}],"accounts":[{"account":"Rental Income","bucket":"rent","values":[1500.0,1500.0,1500.0,1500.0,1500.0,1500.0,1500.0,1500.0,1500.0,1500.0,1500.0,1500.0]},{"account":"Property Management","bucket":"mgmt","values":[124.0,124.0,124.0,124.0,124.0,124.0,124.0,124.0,124.0,124.0,124.0,124.0]},{"account":"Property Taxes","bucket":"taxes","values":[null,null,null,null,null,null,null,null,null,null,2400.0,null]},{"account":"Insurance","bucket":"insurance","values":[null,null,1200.0,null,null,null,null,null,null,null,null,null]},{"account":"Water and Sewer","bucket":"utilities","values":[55.0,58.0,62.0,60.0,75.0,82.0,95.0,140.0,210.0,385.0,520.0,540.0]},{"account":"Mortgage Interest","bucket":"interest","values":[455.0,454.0,453.0,452.0,451.0,450.0,449.0,448.0,447.0,446.0,445.0,444.0]},{"account":"Mortgage Principal","bucket":"principal","values":[93.0,94.0,95.0,96.0,97.0,98.0,99.0,100.0,101.0,102.0,103.0,104.0]},{"account":"CapEx","bucket":"capex","values":[null,null,null,null,null,null,1400.0,null,null,null,null,null]},{"account":"Repairs and Maintenance","bucket":"repairs","repairType":"general","values":[null,310.0,null,425.0,null,340.0,610.0,null,500.0,515.0,null,null]}],"findings":[{"pattern":"creep","line":"Water and Sewer","months":["2025-05","2025-12"],"what":"Water and Sewer was about $59 a month through Apr 2025, then $75, $82, $95, $140, $210, $385, $520, $540.","causes":"Possibly a leak, a running toilet, or tenant use.","ask":"Call the utility company and send someone to check for a leak.","evidenceNeeded":"The bills for those months, with usage and rate.","who":"the vendor or utility company","severity":"high","cells":{"targets":[{"bucket":"utilities","account":"Water and Sewer"}],"months":["2025-05","2025-06","2025-07","2025-08","2025-09","2025-10","2025-11","2025-12"]},"stillHappening":true,"atStake":1359,"observation":"Water and Sewer was about $59 a month through Apr 2025, then $75, $82, $95, $140, $210, $385, $520, $540.","possibleCause":"Possibly a leak, a running toilet, or tenant use.","id":"F1","source":"maple-2025.csv, 2025-01 to 2025-12"}],"goodNews":[],"ratios":[{"line":"Repairs and maintenance","amount":2700.0,"pctOfIncome":0.15,"flag":false},{"line":"Management","amount":1488.0,"pctOfIncome":0.0827,"flag":false},{"line":"Utilities","amount":2282.0,"pctOfIncome":0.1268,"flag":false},{"line":"Property taxes","amount":2400.0,"pctOfIncome":0.1333,"flag":false},{"line":"Insurance","amount":1200.0,"pctOfIncome":0.0667,"flag":false},{"line":"Total operating expenses","amount":10070.0,"pctOfIncome":0.5594,"benchmark":"rental type not set, so no benchmark","flag":false}],"notes":["Rental type not set (long-term, mid-term, short-term or a mix), so no benchmark is used. Ask which it is.","Operating cash flow was $1,354, and net cash flow was ($46) only because of $1,400 of CapEx. Check where the money came from. Was it a one-time event or a pattern?"],"trendSignals":[],"cashFlow":{"ocfVerified":true,"ncfVerified":true,"reason":null,"months":{"2025-01":{"principal":"reported","capex":"reported"},"2025-02":{"principal":"reported","capex":"reported"},"2025-03":{"principal":"reported","capex":"reported"},"2025-04":{"principal":"reported","capex":"reported"},"2025-05":{"principal":"reported","capex":"reported"},"2025-06":{"principal":"reported","capex":"reported"},"2025-07":{"principal":"reported","capex":"reported"},"2025-08":{"principal":"reported","capex":"reported"},"2025-09":{"principal":"reported","capex":"reported"},"2025-10":{"principal":"reported","capex":"reported"},"2025-11":{"principal":"reported","capex":"reported"},"2025-12":{"principal":"reported","capex":"reported"}},"principal":["reported","reported","reported","reported","reported","reported","reported","reported","reported","reported","reported","reported"],"capex":["reported","reported","reported","reported","reported","reported","reported","reported","reported","reported","reported","reported"],"missing":{"principal":[],"capex":[]}},"increased":[{"line":"Utilities","month":"2025-12","amount":540.0,"priorAverage":371.67}],"quality":{"source":{"file":"maple-2025.csv","period":"2025-01 to 2025-12","months":12,"basis":null,"basisFrom":"cash flow report","extras":null,"id":"c0149726d924","runId":"647d2db577d7","tiedOut":true,"controls":{"income":true,"expenses":true,"cashFlow":true},"certified":{"noi":true,"netIncome":true,"operatingCashFlow":true,"netCashFlow":true}},"status":"Ready","unverified":false,"checks":[{"check":"Group total: Income","result":"pass","detail":""},{"check":"Group total: Expenses","result":"pass","detail":""},{"check":"Group total: Other Expenses","result":"pass","detail":""},{"check":"Recomputed Gross profit","result":"pass","detail":"Matches the report (18,000 for the period)"},{"check":"Recomputed Net operating income","result":"pass","detail":"Matches the report (7,930 for the period)"},{"check":"Recomputed Net income","result":"pass","detail":"Matches the report (2,536 for the period)"},{"check":"Recomputed Operating cash flow","result":"pass","detail":"Matches the report (1,354 for the period)"},{"check":"Recomputed Net cash flow","result":"pass","detail":"Matches the report (-46 for the period)"}],"warnings":[],"mapping":[{"account":"Rental Income","group":"Income","bucket":"rent"},{"account":"Property Management","group":"Expenses","bucket":"mgmt"},{"account":"Repairs and Maintenance","group":"Expenses","bucket":"repairs"},{"account":"Property Taxes","group":"Expenses","bucket":"taxes"},{"account":"Insurance","group":"Expenses","bucket":"insurance"},{"account":"Water and Sewer","group":"Expenses","bucket":"utilities"},{"account":"Mortgage Interest","group":"Other Expenses","bucket":"interest"},{"account":"Mortgage Principal","group":"","bucket":"principal"},{"account":"CapEx","group":"","bucket":"capex"}]}}],"decisions":[],"watch":[]}</script>
+
+<script>
+(function () {
+  "use strict";
+  var DATA = JSON.parse(document.getElementById("oyn-data").textContent);
+  var OPEX = ["repairs", "mgmt", "utilities", "taxes", "insurance", "hoa", "otherOpex"];
+  var NAMES = { rent: "Rent", otherIncome: "Other income", repairs: "Repairs and maintenance", mgmt: "Management",
+    utilities: "Utilities", taxes: "Property taxes", insurance: "Insurance", hoa: "HOA", otherOpex: "Other operating expenses",
+    interest: "Mortgage interest", principal: "Mortgage principal", capex: "CapEx" };
+  var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var BADGE = { creep: "Creep", jump: "Jump", repeat: "Repeat", missing: "Missing", other: "Check" };
+  var STAMP = "Student education. Based on the numbers you supplied. Not verified and not for lender reliance.";
+  var SCROLL_HINT = '<p class="scroll-hint">Swipe or scroll sideways to see the whole table.</p>';
+
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function money(v) { if (v == null) return ""; var a = Math.round(Math.abs(v)).toLocaleString("en-US"); return v < 0 ? "($" + a + ")" : "$" + a; }
+  function pct(v) { return v == null || !isFinite(v) ? "Needs input" : (v * 100).toFixed(1) + "%"; }
+  function mlab(m) { var p = m.split("-"); return MON[+p[1] - 1] + " " + p[0].slice(2); }
+  function z(v) { return v == null ? 0 : v; }
+  function sum(a) { return a.reduce(function (s, v) { return s + z(v); }, 0); }
+  // Cash flow lines are null when principal or CapEx is missing. One unknown month makes the period total unknown
+  // too: a "last 12 months" figure built from January alone would read as a full year.
+  function tot(a) { return !a.length || a.some(function (v) { return v == null; }) ? null : sum(a); }
+  function need(v) { return v == null ? "Needs input" : money(v); }
+
+  // One rule set, the same as the Portfolio Summary workbook and the companion's formulas.
+  function calc(p) {
+    var ms = p.months, n = ms.length;
+    var col = function (b) { return ms.map(function (m) { return m[b]; }); };
+    var income = ms.map(function (m) { return z(m.rent) + z(m.otherIncome); });
+    var opex = ms.map(function (m) { return OPEX.reduce(function (s, b) { return s + z(m[b]); }, 0); });
+    var noi = income.map(function (v, k) { return v - opex[k]; });
+    var ni = noi.map(function (v, k) { return v - z(ms[k].interest); });
+    var ocf = ni.map(function (v, k) { return v - z(ms[k].principal); });
+    var ncf = ocf.map(function (v, k) { return v - z(ms[k].capex); });
+    var cf = p.cashFlow || {};
+    if (!cf.ocfVerified) ocf = ocf.map(function () { return null; });
+    if (!cf.ncfVerified) ncf = ncf.map(function () { return null; });
+    if (cf.netIncomeVerified === false) ni = ni.map(function () { return null; });
+    // A component the checks marked missing for a month shows "Needs input", never a partial or $0 amount.
+    var cm = cf.months || {};
+    var missing = function (m, part) { return cf.ncfVerified !== true && (!cm[m] || cm[m][part] === "missing"); };
+    var mortgage = ms.map(function (m) {
+      return (missing(m.m, "interest") || missing(m.m, "principal")) ? null : z(m.interest) + z(m.principal);
+    });
+    var capex = ms.map(function (m) { return missing(m.m, "capex") ? null : z(m.capex); });
+    return { n: n, labels: ms.map(function (m) { return m.m; }), col: col, income: income, opex: opex, noi: noi,
+      ni: ni, ocf: ocf, ncf: ncf, mortgage: mortgage, capex: capex, full: n >= 12,
+      gaps: function (part) { return ms.map(function (m) { return missing(m.m, part); }); } };
+  }
+
+  var state = { tab: "glance", prop: 0 };
+  var props = DATA.properties || [];
+
+  function header() {
+    var st = (DATA.meta && DATA.meta.status) || "Ready";
+    var cls = "st-" + st.split(" ")[0];
+    // A finished review can still have work to do, so the badge says both.
+    var open = (DATA.properties || []).reduce(function (n, p) { return n + (p.findings || []).length; }, 0);
+    if (st === "Complete" && open) st = "Review complete \u00b7 " + open + (open === 1 ? " follow-up" : " follow-ups") + " open";
+    return '<div class="head"><div><h1>' + esc(DATA.meta.title || "Monthly Review") + '</h1><div class="sub">' +
+      esc(DATA.meta.period || "") + " &middot; " + props.length + (props.length === 1 ? " property" : " properties") +
+      (DATA.meta.generated ? " &middot; built " + esc(DATA.meta.generated) : "") + '</div><div class="stamp">' + STAMP + '</div></div><div><span class="pill ' + cls + '">' +
+      esc(st) + "</span></div></div>";
+  }
+
+  function tabs() {
+    var list = [["glance", "At a Glance"], ["review", "Monthly Review"], ["overview", "Overview"], ["findings", "Findings & Next Steps"],
+      ["quality", "Data Quality"], ["formulas", "How it's calculated"]];
+    var h = '<div class="tabs">';
+    list.forEach(function (t) { h += '<button class="tab' + (state.tab === t[0] ? " on" : "") + '" data-tab="' + t[0] + '">' + t[1] + "</button>"; });
+    h += "</div>";
+    if (props.length > 1 && state.tab !== "overview") {
+      h += '<div class="props">';
+      props.forEach(function (p, i) { h += '<button class="prop' + (state.prop === i ? " on" : "") + '" data-prop="' + i + '">' + esc(p.name) + "</button>"; });
+      h += "</div>";
+    }
+    return h;
+  }
+
+  function kpi(label, val, small, color) {
+    return '<div class="card kpi"' + (color ? ' style="border-top-color:' + color + '"' : "") + '><div class="lab">' + label +
+      '</div><div class="big' + (val != null && val < 0 ? " neg" : "") + '">' + need(val) + '</div>' + (small ? '<div class="small">' + small + "</div>" : "") + "</div>";
+  }
+
+  function reasonText(cf) {
+    var r = (cf && cf.reason) || "";
+    if (/accrual/i.test(r)) return "Needs input: this is an accrual report. Do you enter bills or invoices in your books? If not, cash flow can be shown from this report. If so, run it on Cash basis.";
+    if (/not verified|unverified/i.test(r)) return "Not verified: " + esc(r.replace(/^not verified:?\s*/i, "")) + ". Cash flow is not shown until the totals are checked.";
+    if (/basis unknown/i.test(r)) return "Needs input: the report doesn't settle Cash or Accrual. Do you enter bills or invoices in your books? If not, it doesn't matter.";
+    if (/report check failed/i.test(r)) return "Needs input: a number on the report didn't add up. Fix it and run the report again.";
+    if (/missing interest/i.test(r)) return "Needs input: mortgage interest is missing for at least one month. Ask for the mortgage statement.";
+    if (r && !/^missing (principal|capex)$/i.test(r)) return "Needs input: " + esc(r) + ".";
+    return "Needs input: this needs the mortgage principal and CapEx for every month. Ask for the mortgage statement, or confirm there is no loan.";
+  }
+
+  function bars(values, labels, opts) {
+    // Net cash flow by month: green above zero, red below. Inline SVG, no libraries.
+    if (values.every(function (v) { return v === null; }))
+      return '<p class="muted">' + reasonText(opts && opts.cf) + "</p>";
+    var w = 640, h = 190, pad = 28, n = values.length, fs = 20;
+    var max = Math.max.apply(null, values.map(Math.abs).concat([1]));
+    var mid = h / 2, bw = (w - pad * 2) / n * 0.62, step = (w - pad * 2) / n;
+    var s = '<svg viewBox="0 0 ' + w + " " + (h + 30) + '" width="100%" role="img" aria-label="' + esc(opts.title) + '">';
+    s += '<line x1="' + pad + '" x2="' + (w - pad) + '" y1="' + mid + '" y2="' + mid + '" stroke="#E4DAD1"/>';
+    values.forEach(function (v, k) {
+      var bh = Math.abs(v) / max * (mid - 12), x = pad + k * step + (step - bw) / 2;
+      var y = v >= 0 ? mid - bh : mid;
+      s += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + Math.max(bh, 1).toFixed(1) +
+        '" rx="2" fill="' + (v >= 0 ? "#4A9E6F" : "#C75050") + '"><title>' + mlab(labels[k]) + ": " + money(v) + "</title></rect>";
+      s += '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (h + 24) + '" font-size="' + fs + '" fill="#555555" text-anchor="middle">' + monTick(labels[k], n) + "</text>";
+    });
+    return s + "</svg>";
+  }
+
+  // Month labels under a chart: three letters up to 12 months, the initial when there are more.
+  function monTick(m, n) { var t = MON[+m.split("-")[1] - 1]; return n > 12 ? t.charAt(0) : t; }
+
+  function spark(values) {
+    var vs = values.map(z), w = 90, h = 24, max = Math.max.apply(null, vs.concat([1])), min = Math.min.apply(null, vs.concat([0]));
+    var pts = vs.map(function (v, k) { return (k / Math.max(vs.length - 1, 1) * (w - 4) + 2).toFixed(1) + "," + (h - 2 - (v - min) / (max - min || 1) * (h - 4)).toFixed(1); });
+    return '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + " " + h + '" aria-hidden="true"><polyline fill="none" stroke="#1C1A1A" stroke-width="1.5" points="' + pts.join(" ") + '"/></svg>';
+  }
+
+  function cellMap(p) {
+    var map = {};
+    (p.findings || []).forEach(function (f) {
+      var cells = f.cells || { targets: [], months: [] };
+      cells.targets.forEach(function (t) {
+        cells.months.forEach(function (m) {
+          var key = t.account ? "a|" + t.account + "|" + m : t.repairType ? "r|" + t.repairType + "|" + m : "b|" + t.bucket + "|" + m;
+          map[key] = { pattern: f.pattern, id: f.id };
+        });
+      });
+    });
+    return map;
+  }
+
+  function reviewTab(p) {
+    var c = calc(p), map = cellMap(p), inc = sum(c.income);
+    var accounts = p.accounts || [];
+    var h = "<h2>" + esc(p.name) + ": month by month</h2>";
+    h += '<div class="legend"><span><i class="sw" style="background:#F6E7BF"></i>Creep</span><span><i class="sw" style="background:#EAD9C4"></i>Jump</span>' +
+      '<span><i class="sw" style="background:#E3DBD3"></i>Repeat</span><span><i class="sw" style="background:#EAE3DC;outline:1px dashed #1C1A1A"></i>Missing</span>' +
+      "<span>Tap, click or tab to a highlighted cell to see the finding.</span></div>";
+    h += '<div>' + SCROLL_HINT + '<div class="scroll"><table><thead><tr><th>Line</th>';
+    c.labels.forEach(function (m) { h += "<th>" + mlab(m) + "</th>"; });
+    h += "<th>Total</th><th>% of income</th><th>Trend</th></tr></thead><tbody>";
+
+    function row(label, vals, cls, keyFn, gaps) {
+      var r = '<tr class="' + (cls || "") + '"><td>' + esc(label) + "</td>";
+      vals.forEach(function (v, k) {
+        var hit = keyFn ? keyFn(c.labels[k]) : null;
+        // Focusable and tappable, not hover-only: touch screens and keyboards have no hover.
+        var attrs = hit ? ' tabindex="0" role="button" data-fid="' + esc(hit.id) + '" title="' + esc(hit.id + ": " + BADGE[hit.pattern]) +
+          '" aria-label="' + esc(label + ", " + mlab(c.labels[k]) + ", " + money(v) + ". Finding " + hit.id + ": " + BADGE[hit.pattern]) + '"' : "";
+        r += '<td class="' + (hit ? "hl-" + hit.pattern + " hl" : "") + (v != null && v < 0 ? " neg" : "") + '"' + attrs + ">" + (gaps && gaps[k] ? "Needs input" : money(v)) + "</td>";
+      });
+      var gapped = gaps && gaps.some(function (g) { return g; });
+      var total = gapped ? null : cls === "sum" ? tot(vals) : sum(vals);
+      r += "<td>" + (cls === "sum" || gapped ? need(total) : money(total)) + "</td><td>" + (inc && total != null ? pct(total / inc) : "") + "</td><td>" +
+        (total == null ? "" : spark(vals)) + "</td></tr>";
+      return r;
+    }
+    function acctKey(a) { return function (m) { return map["a|" + a.account + "|" + m] || (a.repairType ? map["r|" + a.repairType + "|" + m] : null); }; }
+    function bucketKey(b) {
+      // A bucket with one account hides its account row, so that account's finding lights up the bucket row instead.
+      var own = accounts.filter(function (a) { return a.bucket === b; });
+      var single = own.length === 1 ? acctKey(own[0]) : null;
+      return function (m) { return map["b|" + b + "|" + m] || (single ? single(m) : null); };
+    }
+    function acctRows(b) {
+      var out = "";
+      accounts.filter(function (a) { return a.bucket === b; }).forEach(function (a) {
+        out += row(a.account, a.values, "acct", acctKey(a));
+      });
+      return out;
+    }
+    ["rent", "otherIncome"].forEach(function (b) { if (c.col(b).some(function (v) { return v != null; })) h += row(NAMES[b], c.col(b), "", bucketKey(b)); });
+    h += row("Gross income", c.income, "sum");
+    OPEX.forEach(function (b) {
+      var vals = c.col(b), hasAcct = accounts.some(function (a) { return a.bucket === b; });
+      if (!vals.some(function (v) { return v != null; }) && !hasAcct && !map["b|" + b + "|" + c.labels[0]]) return;
+      h += row(NAMES[b], vals, "", bucketKey(b));
+      // Show the accounts only when a line has more than one, so single-account lines don't repeat themselves.
+      if (accounts.filter(function (a) { return a.bucket === b; }).length > 1) h += acctRows(b);
+    });
+    h += row("Operating expenses", c.opex, "sum");
+    h += row("Net operating income (NOI)", c.noi, "sum");
+    h += row(NAMES.interest, c.col("interest"), "", bucketKey("interest"), c.gaps("interest"));
+    h += row("Net income", c.ni, "sum");
+    h += row(NAMES.principal, c.col("principal"), "", bucketKey("principal"), c.gaps("principal"));
+    h += row("Operating cash flow (before CapEx)", c.ocf, "sum");
+    h += row(NAMES.capex, c.col("capex"), "", bucketKey("capex"), c.gaps("capex"));
+    h += row("Net cash flow", c.ncf, "sum");
+    // Pinned to the bottom of the screen while the table is in view, so a tap far down the table still shows it.
+    h += '</tbody></table></div><div class="card hl-note" id="hl-note" aria-live="polite">Tap a highlighted cell to see its finding here.</div></div>';
+
+    h += '<div class="grid2" style="margin-top:16px"><div class="card"><h3>Net cash flow by month</h3>' + bars(c.ncf, c.labels, { title: "Net cash flow by month", cf: p.cashFlow }) + "</div>";
+    h += '<div class="card"><h3>The ratio: each expense divided by gross income</h3>' + ratioTable(p) + "</div></div>";
+    return h;
+  }
+
+  function ratioTable(p) {
+    var rows = p.ratios || [];
+    if (!rows.length) return '<p class="muted">Needs input</p>';
+    var h = '<div class="scroll dq"><table><thead><tr><th>Line</th><th>% of income</th><th>You underwrote</th><th>Agreement</th><th>Benchmark</th></tr></thead><tbody>';
+    rows.forEach(function (r) {
+      h += "<tr><td>" + esc(r.line) + '</td><td class="' + (r.flag ? "flag" : "") + '">' + pct(r.pctOfIncome) + "</td><td>" +
+        (r.underwrote != null ? pct(r.underwrote) : "") + "</td><td>" + (r.agreement != null ? pct(r.agreement) : "") + "</td><td>" + esc(r.benchmark || "") + "</td></tr>";
+    });
+    return h + "</tbody></table></div>";
+  }
+
+  function tests(p) {
+    var c = calc(p), t = [
+      ["Is the rent covering the operating expenses?", "NOI", sum(c.noi), c.noi],
+      ["Is it still covering the interest?", "Net income", sum(c.ni), c.ni],
+      ["Is it still covering the principal?", "Operating cash flow", tot(c.ocf), c.ocf]];
+    var h = '<div class="ladder">';
+    t.forEach(function (x, i) {
+      var bad = x[3].map(function (v, k) { return v !== null && v <= 0 ? mlab(c.labels[k]) : null; }).filter(Boolean);
+      h += '<div class="step"><div class="dot ' + (x[2] == null ? "na" : x[2] > 0 ? "ok" : "no") + '">' + (i + 1) + "</div><div><b>" + x[0] + "</b><br><span class=\"muted\">" +
+        x[1] + " " + need(x[2]) + (bad.length ? ". Short in " + bad.join(", ") : "") + "</span></div></div>";
+    });
+    return h + '</div><p class="muted" style="font-size:13px">Fails at one, it is an operations problem. Fails at three, it is a financing problem.</p>';
+  }
+
+  // Neutral palette for expense categories, no pink (Kat, 2026-11-05). Hard-coded hex on purpose (Kat's rule).
+  var CAT_COLORS = { repairs: "#1C1A1A", mgmt: "#6B625E", utilities: "#A89A86", taxes: "#D9CCBD", insurance: "#8A6F57",
+    hoa: "#C2B8B0", otherOpex: "#E8E1D6" };
+
+  function donut(p, c) {
+    var slices = OPEX.map(function (b) { return { b: b, v: sum(c.col(b)) }; }).filter(function (s) { return s.v > 0; })
+      .sort(function (a, b) { return b.v - a.v; });
+    var total = slices.reduce(function (s, x) { return s + x.v; }, 0), inc = sum(c.income);
+    if (!total) return '<p class="muted">No expenses recorded.</p>';
+    var R = 90, r = 56, cx = 110, cy = 110, a0 = -Math.PI / 2;
+    var svg = '<svg viewBox="0 0 220 220" role="img" aria-label="Expenses by category">';
+    slices.forEach(function (s) {
+      var frac = s.v / total, a1 = a0 + frac * Math.PI * 2, large = frac > 0.5 ? 1 : 0;
+      if (frac >= 0.9999) {
+        svg += '<circle cx="' + cx + '" cy="' + cy + '" r="' + ((R + r) / 2) + '" fill="none" stroke="' + CAT_COLORS[s.b] + '" stroke-width="' + (R - r) + '"/>';
+      } else {
+        var p1 = [cx + R * Math.cos(a0), cy + R * Math.sin(a0)], p2 = [cx + R * Math.cos(a1), cy + R * Math.sin(a1)];
+        var p3 = [cx + r * Math.cos(a1), cy + r * Math.sin(a1)], p4 = [cx + r * Math.cos(a0), cy + r * Math.sin(a0)];
+        svg += '<path d="M' + p1.join(",") + " A" + R + "," + R + " 0 " + large + " 1 " + p2.join(",") + " L" + p3.join(",") +
+          " A" + r + "," + r + " 0 " + large + " 0 " + p4.join(",") + 'Z" fill="' + CAT_COLORS[s.b] + '" stroke="#FFFFFF" stroke-width="2">' +
+          "<title>" + NAMES[s.b] + ": " + money(s.v) + "</title></path>";
+      }
+      a0 = a1;
+    });
+    svg += '<text x="110" y="104" text-anchor="middle" font-size="12" fill="#555555">Expenses</text>' +
+      '<text x="110" y="126" text-anchor="middle" font-size="20" font-weight="700" fill="#1C1A1A" font-family="DM Sans, -apple-system, Segoe UI, Arial, sans-serif">' +
+      money(total) + "</text></svg>";
+    var leg = '<div class="dleg">' + slices.map(function (s) {
+      return '<div><i style="background:' + CAT_COLORS[s.b] + '"></i><span class="nm"><b>' + NAMES[s.b] + '</b><br><span class="amt">' +
+        money(s.v) + (inc ? " &middot; " + (s.v / inc * 100).toFixed(1) + "% of income" : "") + "</span></span></div>";
+    }).join("") + "</div>";
+    return '<div class="donut-wrap">' + svg + leg + "</div>";
+  }
+
+  function incomeExpenseChart(c) {
+    // Income and expenses side by side, from zero. Net cash flow gets its own chart so one big CapEx month
+    // doesn't squash these bars.
+    var w = 680, h = 256, padL = 98, padR = 12, padT = 14, padB = 38, n = c.n;
+    var vals = c.income.concat(c.opex);
+    var max = Math.max.apply(null, vals.concat([1])), min = Math.min.apply(null, vals.concat([0]));
+    var span = max - min || 1, plotH = h - padT - padB, step = (w - padL - padR) / n, bw = step * 0.32;
+    var y = function (v) { return padT + (max - v) / span * plotH; };
+    var s = '<svg viewBox="0 0 ' + w + " " + h + '" width="100%" role="img" aria-label="Income and expenses by month">';
+    (min < 0 ? [max, 0, min] : [max, max / 2, 0]).forEach(function (g) {
+      s += '<line x1="' + padL + '" x2="' + (w - padR) + '" y1="' + y(g).toFixed(1) + '" y2="' + y(g).toFixed(1) + '" stroke="' + (g === 0 ? "#E4DAD1" : "#F3ECE4") + '"/>' +
+        '<text x="' + (padL - 6) + '" y="' + (y(g) + 7).toFixed(1) + '" font-size="20" fill="#555555" text-anchor="end">' + money(g) + "</text>";
+    });
+    for (var k = 0; k < n; k++) {
+      var x0 = padL + k * step + step / 2;
+      [[c.income[k], "#1C1A1A", -bw], [c.opex[k], "#A89A86", 0]].forEach(function (b) {
+        var top = y(Math.max(b[0], 0)), bottom = y(Math.min(b[0], 0));
+        s += '<rect x="' + (x0 + b[2]).toFixed(1) + '" y="' + top.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + Math.max(bottom - top, 1).toFixed(1) +
+          '" rx="2" fill="' + b[1] + '"><title>' + mlab(c.labels[k]) + ": " + money(b[0]) + "</title></rect>";
+      });
+      s += '<text x="' + x0.toFixed(1) + '" y="' + (h - 8) + '" font-size="22" fill="#555555" text-anchor="middle">' + monTick(c.labels[k], n) + "</text>";
+    }
+    return '<div class="chart-key"><span><i style="background:#1C1A1A"></i>Income</span><span><i style="background:#A89A86"></i>Operating expenses</span></div>' + s + "</svg>";
+  }
+
+  function cashFlowTable(c) {
+    var cols = [["Income", c.income], ["Operating expenses", c.opex], ["NOI", c.noi],
+      ["Mortgage (principal + interest)", c.mortgage], ["CapEx", c.capex], ["Net cash flow", c.ncf]];
+    var h = SCROLL_HINT + '<div class="scroll"><table><thead><tr><th>Month</th>' + cols.map(function (x) { return '<th class="num">' + x[0] + "</th>"; }).join("") + "</tr></thead><tbody>";
+    c.labels.forEach(function (m, k) {
+      h += "<tr><td>" + mlab(m) + "</td>" + cols.map(function (x, i) {
+        var v = x[1][k];
+        return '<td class="num' + (v != null && v < 0 ? " neg" : "") + (i === cols.length - 1 ? '" style="font-weight:700' : "") + '">' + (i >= 3 ? need(v) : money(v)) + "</td>";
+      }).join("") + "</tr>";
+    });
+    h += '<tr class="sum"><td>Last ' + c.n + " months</td>" + cols.map(function (x) { var v = tot(x[1]); return '<td class="num' + (v != null && v < 0 ? " neg" : "") + '">' + need(v) + "</td>"; }).join("") + "</tr>";
+    return h + "</tbody></table></div>";
+  }
+
+  function glanceTab(p) {
+    var c = calc(p), last = c.n - 1, lastLab = mlab(c.labels[last]);
+    var h = "<h2>" + esc(p.name) + ": the last " + c.n + " months</h2><div class=\"grid\">";
+    h += kpi("Income", sum(c.income), lastLab + ": " + money(c.income[last]), "#1C1A1A");
+    h += kpi("Operating expenses", sum(c.opex), lastLab + ": " + money(c.opex[last]), "#A89A86");
+    h += kpi("Net operating income", sum(c.noi), lastLab + ": " + money(c.noi[last]), "#6B625E");
+    h += kpi("Net cash flow", tot(c.ncf), lastLab + ": " + need(c.ncf[last]), tot(c.ncf) == null ? "#A89A86" : tot(c.ncf) < 0 ? "#C75050" : "#4A9E6F");
+    h += "</div>";
+    h += '<div class="grid2" style="margin-top:16px"><div class="card" style="min-width:0"><h3>Income and expenses by month</h3>' + incomeExpenseChart(c) + "</div>";
+    h += '<div class="card" style="min-width:0"><h3>Where the money went</h3>' + donut(p, c) + "</div></div>";
+    h += '<div class="card" style="margin-top:16px;min-width:0"><h3>Net cash flow by month</h3><div class="chart-key"><span><i style="background:#4A9E6F"></i>Cash in</span><span><i style="background:#C75050"></i>Cash out</span></div>' +
+      bars(c.ncf, c.labels, { title: "Net cash flow by month", cf: p.cashFlow }) + "</div>";
+    h += "<h2>Monthly cash flow</h2>" + cashFlowTable(c);
+    var top = chaseFirst(p);
+    if (top) h += '<div class="chase" style="margin-top:18px"><h3>The one thing to chase first</h3><p><b>' + esc(top.line) + ":</b> " + esc(top.what) + "</p><p>" + esc(top.ask) + "</p></div>";
+    return h;
+  }
+
+  function overviewTab() {
+    var all = props.map(calc);
+    // Line properties up by calendar month. Only months every property covers go into a portfolio total.
+    var idx = all.map(function (c) { var o = {}; c.labels.forEach(function (m, k) { o[m] = k; }); return o; });
+    var common = all.length ? all[0].labels.filter(function (m) { return idx.every(function (o) { return m in o; }); }).sort() : [];
+    var same = all.every(function (c) { return c.n === common.length; });
+    var h = "";
+    var cover = '<div class="card" style="margin-bottom:12px"><p><b>Your properties cover different months.</b></p><ul class="clean">' +
+      props.map(function (p, i) { var c = all[i]; return "<li>" + esc(p.name) + ": " + mlab(c.labels[0]) + " to " + mlab(c.labels[c.n - 1]) + "</li>"; }).join("") + "</ul>";
+    if (!common.length) {
+      h += "<h2>Portfolio</h2>" + cover + "<p><b>No month is covered by every property, so there is no portfolio total.</b> " +
+        "Upload reports for the same months to see one.</p></div>";
+    } else {
+      var span = mlab(common[0]) + " to " + mlab(common[common.length - 1]);
+      if (!same) h += cover + "<p>The portfolio totals below cover only the " + common.length + " months every property has: " + span + ".</p></div>";
+      // A portfolio number is unknown if any property's number for those months is unknown.
+      var at = function (k, m) { var vs = all.map(function (c, i) { return c[k][idx[i][m]]; }); return vs.some(function (v) { return v === null; }) ? null : sum(vs); };
+      var T = function (k) { var vs = common.map(function (m) { return at(k, m); }); return vs.some(function (v) { return v === null; }) ? null : sum(vs); };
+      var lastM = common[common.length - 1], lastLab = mlab(lastM);
+      var last = function (k) { return at(k, lastM); };
+      h += "<h2>Portfolio, " + span + " (" + common.length + " months)</h2><div class=\"grid\">";
+      h += kpi("Gross income", T("income"), lastLab + ": " + money(last("income")));
+      h += kpi("Operating expenses", T("opex"), lastLab + ": " + money(last("opex")));
+      h += kpi("NOI", T("noi"), lastLab + ": " + money(last("noi")), "#1C1A1A");
+      h += kpi("Net income", T("ni"), lastLab + ": " + money(last("ni")));
+      h += kpi("Operating cash flow", T("ocf"), "before CapEx", "#4A9E6F");
+      h += kpi("Net cash flow", T("ncf"), lastLab + ": " + need(last("ncf")), T("ncf") == null ? "#A89A86" : T("ncf") < 0 ? "#C75050" : "#4A9E6F");
+      h += "</div>";
+    }
+    var pf = DATA.portfolio || {};
+    var fr = pf.freedom, res = pf.reserves;
+    if ((fr && fr.lean) || (res && res.reserve != null)) {
+      h += '<div class="grid2" style="margin-top:16px">';
+      if (fr && fr.lean) {
+        var monthly = !common.length || T("ncf") == null ? null : T("ncf") / common.length;
+        // Name the part that's actually missing (interest, principal, CapEx, basis), from the property that lacks it.
+        var gap = (DATA.properties || []).filter(function (q) { return !(q.cashFlow || {}).ncfVerified; })[0];
+        if (monthly == null) h += '<div class="card"><h3>Freedom number</h3><p>' + (common.length ? reasonText(gap ? gap.cashFlow : null)
+          : "Needs input: no month is covered by every property.") + "</p></div>";
+        else h += '<div class="card"><h3>Freedom number</h3><p>Average net cash flow: <b>' + money(monthly) + "</b> a month.</p><ul class=\"clean\">" +
+          [["Lean", fr.lean], ["Mid", fr.mid], ["Fat", fr.fat]].filter(function (x) { return x[1]; }).map(function (x) {
+            return "<li>" + x[0] + " " + money(x[1]) + ": " + (monthly >= x[1] ? "covered" : money(x[1] - monthly) + " a month to go") + "</li>"; }).join("") +
+          '</ul><p class="muted" style="font-size:13px">Look at the whole year, and a couple of years, before reading too much into one month.</p></div>';
+      }
+      if (res && res.reserve != null) {
+        h += '<div class="card"><h3>Reserves</h3><p>Reserve ' + money(res.reserve) + (res.target ? " against a target of " + money(res.target) + "." : ".") + "</p>" +
+          (res.target && res.reserve < res.target ? '<p class="neg">Below target by ' + money(res.target - res.reserve) + ".</p>" : "") + "</div>";
+      }
+      h += "</div>";
+    }
+    h += "<h2>The three tests, by property</h2><div class=\"grid2\">";
+    props.forEach(function (p) {
+      h += '<div class="card"><h3>' + esc(p.name) + "</h3>" + tests(p) + (p.notes || []).map(function (n) { return '<p style="font-size:13px">' + esc(n) + "</p>"; }).join("") + "</div>";
+    });
+    return h + "</div>";
+  }
+
+  function findingCard(f) {
+    return '<div class="card find ' + esc(f.pattern) + '"><span class="badge b-' + esc(f.pattern) + '">' + (BADGE[f.pattern] || "Check") + "</span><b>" +
+      esc(f.id) + ". " + esc(f.line) + "</b><p>" + esc(f.what) + "</p><p><b>Likely:</b> " + esc(f.causes) + "</p><p><b>Ask:</b> " + esc(f.ask) +
+      (f.who ? " <span class=\"muted\">(" + esc(f.who) + ")</span>" : "") + "</p>" +
+      (f.evidenceNeeded ? "<p><b>Evidence to collect:</b> " + esc(f.evidenceNeeded) + "</p>" : "") +
+      (f.stillHappening === false ? '<p class="muted">In the past: confirm it\'s resolved.</p>' : f.stillHappening === true ? '<p class="muted">Still happening.</p>' : "") + (f.source ? '<p class="src">Source: ' + esc(f.source) + "</p>" : "") + "</div>";
+  }
+
+  // The finding the approved briefing chases first, or the highest-risk one when none was named.
+  function chaseFirst(p) {
+    var fs = p.findings || [];
+    return fs.filter(function (f) { return p.chaseFirst && f.id === p.chaseFirst; })[0] || fs[0];
+  }
+
+  function findingsTab(p) {
+    var fs = p.findings || [];
+    var h = "";
+    if (fs.length) {
+      var top = chaseFirst(p);
+      h += '<div class="chase" style="margin-top:18px"><h3>The one thing to chase first</h3><p><b>' + esc(top.line) + ":</b> " + esc(top.what) +
+        "</p><p>" + esc(top.ask) + "</p></div>";
+    }
+    h += "<h2>Findings for " + esc(p.name) + " (" + fs.length + ")</h2>";
+    h += fs.length ? '<div class="grid2">' + fs.map(findingCard).join("") + "</div>" : '<p class="muted">Nothing flagged this month.</p>';
+    if ((p.goodNews || []).length) {
+      h += "<h2>What's fine</h2><div class=\"grid2\">" + p.goodNews.map(function (g) {
+        return '<div class="card find good"><span class="badge b-good">Good news</span><b>' + esc(g.line) + "</b><p>" + esc(g.what) + " " + esc(g.note || "") + "</p></div>"; }).join("") + "</div>";
+    }
+    var sig = (p.trendSignals || []).concat(p.increased && p.increased.length ? ["Up this month vs the prior three months: " +
+      p.increased.map(function (x) { return x.line + " " + money(x.amount) + " vs about " + money(x.priorAverage); }).join("; ")] : []);
+    if (sig.length) h += '<h2>Trend signals</h2><div class="card"><ul class="clean">' + sig.map(function (s) { return "<li>" + esc(s) + "</li>"; }).join("") + "</ul></div>";
+    var dec = DATA.decisions || [], watch = DATA.watch || [];
+    h += "<h2>Decisions for you</h2>";
+    h += dec.length ? '<div class="scroll dq"><table><thead><tr><th>Decision or question</th><th>Owner</th><th>Date</th></tr></thead><tbody>' +
+      dec.map(function (d) { return "<tr><td>" + esc(d.what) + "</td><td>" + esc(d.owner || "") + "</td><td>" + esc(d.date || "") + "</td></tr>"; }).join("") + "</tbody></table></div>"
+      : '<p class="muted">' + (DATA.logRead ? "No decisions recorded yet." : "Decisions get added once you approve the briefing.") + "</p>";
+    if (watch.length) {
+      h += '<h2>Watch list</h2><div class="scroll dq"><table><thead><tr><th>Item</th><th>Property</th><th>First seen</th><th>Months running</th><th>Status</th></tr></thead><tbody>' +
+        watch.map(function (w) { return "<tr><td>" + esc(w.item) + "</td><td>" + esc(w.property || "") + "</td><td>" + esc(w.firstSeen || "") + "</td><td>" +
+          esc(w.months || "") + "</td><td>" + esc(w.status || "open") + "</td></tr>"; }).join("") + "</tbody></table></div>";
+    }
+    if (DATA.meta.nextReview) h += '<h2>Next review</h2><div class="card"><p>' + esc(DATA.meta.nextReview) + "</p></div>";
+    return h;
+  }
+
+  function qualityTab(p) {
+    var q = p.quality || {};
+    var checks = q.checks || [], passed = checks.filter(function (c) { return c.result === "pass"; }).length;
+    var h = "<h2>Data quality for " + esc(p.name) + "</h2>";
+    h += '<div class="card"><p><b>Source:</b> ' + esc((q.source && q.source.file) || "") + (q.source && q.source.basis ? " (" + esc(q.source.basis) + " basis)" : "") +
+      " &middot; " + esc((q.source && q.source.period) || "") + (q.source && q.source.extras ? " &middot; plus " + esc(q.source.extras) : "") + "</p>";
+    if (q.unverified || !checks.length || q.status === "Unverified") {
+      // Say what's actually missing: no totals at all, or only some sections checked (the reader says which).
+      var partial = (q.warnings || []).filter(function (w) { return /^Not every month of/.test(w); })[0];
+      h += '<p><span class="pill st-Unverified">Unverified</span></p>' + (partial && checks.length
+        ? "<p><b>Not verified: part of the report has no total to check against.</b> " + esc(partial) + "</p>"
+        : "<p><b>Not verified: no report totals to check against.</b> " +
+          "The numbers below are read from the file as given. Ask for the export with its totals (Total Income, Total Expenses, Net Income) so every line can be checked.</p>");
+    }
+    else h += "<p><b>Totals check:</b> " + passed + " of " + checks.length + " passed" + (passed === checks.length ? ". Every total tied out to the report." : ".") + "</p>";
+    var fails = checks.filter(function (c) { return c.result === "fail"; });
+    if (fails.length) h += '<ul class="clean">' + fails.map(function (c) { return '<li class="neg">' + esc(c.check) + ": " + esc(c.detail) + "</li>"; }).join("") + "</ul>";
+    var calcP = calc(p);
+    if (!calcP.full) h += '<p class="neg">Only ' + calcP.n + " months. The four patterns and the 12-month metrics need 12.</p>";
+    h += "</div>";
+    if ((q.warnings || []).length) h += '<h2>Notes</h2><div class="card"><ul class="clean">' + q.warnings.map(function (w) { return "<li>" + esc(w) + "</li>"; }).join("") + "</ul></div>";
+    if ((q.mapping || []).length) {
+      h += '<h2>How your categories were read</h2><div class="scroll dq"><table><thead><tr><th>Account</th><th>Group</th><th>Read as</th><th>Note</th></tr></thead><tbody>' +
+        q.mapping.map(function (m) { return "<tr><td>" + esc(m.account) + "</td><td>" + esc(m.group || "") + "</td><td>" + esc(NAMES[m.bucket] || m.bucket) +
+          '</td><td class="' + (m.note ? "neg" : "") + '">' + esc(m.note || "") + "</td></tr>"; }).join("") + "</tbody></table></div>";
+    }
+    return h;
+  }
+
+  function formulasTab() {
+    var f = [
+      ["Gross income", "Rent plus other income."],
+      ["Operating expenses", "Repairs and maintenance, management, utilities, property taxes, insurance, HOA, and other. Never the mortgage, CapEx, or depreciation."],
+      ["Net operating income (NOI)", "Gross income minus operating expenses. What the property makes on its own, before the bank."],
+      ["Net income", "NOI minus mortgage interest. Did the property make money? This is the course measure; it can differ from the Net Income line on your P&L."],
+      ["Operating cash flow", "Net income minus mortgage principal. Cash before CapEx."],
+      ["Net cash flow", "Operating cash flow minus CapEx. Did you take home cash? It is not the same as the change in the bank. To compare it with the bank you need the beginning and ending bank balances and the reconciling items (owner draws and contributions, transfers, deposits and timing)."],
+      ["The ratio", "Each expense divided by gross income. A dollar amount only means something next to the rent it came out of."],
+      ["The creep", "A line that climbs slowly, month after month, until it's well above where it started."],
+      ["The jump", "One month far off every other month. It works on income too, when a month comes in short."],
+      ["The repeat", "The same repair coming back. Something needs replacing, and you are paying for it in pieces."],
+      ["The missing", "A line that should be there and isn't, or a line sitting at zero all year."]];
+    return '<h2>How it\'s calculated</h2><div class="card"><ul class="clean">' + f.map(function (x) { return "<li><b>" + x[0] + ".</b> " + x[1] + "</li>"; }).join("") +
+      '</ul><p class="muted" style="font-size:13px">Blank months stay blank. They are never counted as zero.</p></div>';
+  }
+
+  function showFinding(id) {
+    var p = props[state.prop] || props[0], note = document.getElementById("hl-note");
+    var f = ((p && p.findings) || []).filter(function (x) { return x.id === id; })[0];
+    if (!f || !note) return;
+    note.innerHTML = "<b>" + esc(f.id) + " &middot; " + (BADGE[f.pattern] || "Check") + " &middot; " + esc(f.line) + ":</b> " +
+      esc(f.observation || f.what) + (f.ask ? " <br><b>Ask:</b> " + esc(f.ask) : "");
+  }
+
+  function render() {
+    var p = props[state.prop] || props[0];
+    var body = "";
+    if (!p) body = '<p class="muted">No properties in this file yet.</p>';
+    else if (state.tab === "glance") body = glanceTab(p);
+    else if (state.tab === "overview") body = overviewTab();
+    else if (state.tab === "review") body = reviewTab(p);
+    else if (state.tab === "findings") body = findingsTab(p);
+    else if (state.tab === "quality") body = qualityTab(p);
+    else body = formulasTab();
+    document.getElementById("app").innerHTML = header() + tabs() + body +
+      '<div class="foot">Own Your Numbers Agent &middot; Education only. Not tax, legal, or investment advice. Built from your uploaded reports: trust but verify before you act.</div>';
+    Array.prototype.forEach.call(document.querySelectorAll("[data-tab]"), function (b) { b.onclick = function () { state.tab = b.getAttribute("data-tab"); render(); }; });
+    Array.prototype.forEach.call(document.querySelectorAll("[data-prop]"), function (b) { b.onclick = function () { state.prop = +b.getAttribute("data-prop"); render(); }; });
+    Array.prototype.forEach.call(document.querySelectorAll("[data-fid]"), function (cell) {
+      cell.onclick = cell.onfocus = function () { showFinding(cell.getAttribute("data-fid")); };
+    });
+  }
+  render();
+})();
+</script>
+</body>
+</html>
