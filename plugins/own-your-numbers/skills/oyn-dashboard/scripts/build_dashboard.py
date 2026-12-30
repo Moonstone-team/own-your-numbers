@@ -4,7 +4,7 @@
 Usage:
   python build_dashboard.py --pair NAME-read.json NAME-findings.json [--pair ...]
                             [--profile portfolio-profile.md] [--log decisions.json]
-                            [--status "Needs Review"] [--next-review "Nov 18: bring ..."] --out dashboard.html
+                            [--loans-ok "A" "B"] [--loan-file-ok "A" "B"] [--status "Needs Review"] [--next-review "Nov 18: bring ..."] --out dashboard.html
 
 --pair takes the reader output and the checks output for one property; repeat it for each property.
 --log is optional JSON: {"decisions": [{"what", "owner", "date"}], "watch": [{"item", "property", "firstSeen", "months", "status"}]}
@@ -14,6 +14,7 @@ It refuses a pair whose reader and checks files came from different reports, and
 import argparse
 import datetime
 import hashlib
+import importlib.util
 import json
 import math
 import re
@@ -24,6 +25,39 @@ HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE.parent / "assets" / "dashboard.html"
 MON = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
        "November", "December"]
+
+
+def combine_rules():
+    """The monthly review's own rules for adding properties together, so the dashboard and the combined table agree."""
+    path = HERE.parent.parent / "oyn-monthly-review" / "scripts" / "combine_properties.py"
+    if not path.exists():
+        sys.exit("More than one property needs the oyn-monthly-review skill next to this one: its rules catch a loan or a report "
+                 "counted twice. The dashboard was not built.")
+    spec = importlib.util.spec_from_file_location("combine_properties", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def portfolio_questions(pairs, loans_ok, same_ok, file_ok=()):
+    """What has to be answered before the loan lines of these [(read, findings)] can be added up."""
+    if len(pairs) < 2:
+        return []
+    rules = combine_rules()
+    props = [rules.facts(found) for _, found in pairs]
+    twice = rules.same_report_problem([(p["all"], read.get("source") or {}) for p, (read, _) in zip(props, pairs)], same_ok)
+    if twice:
+        sys.exit(f"{twice} The dashboard was not built.")
+    # Compared over the months the portfolio adds up: the ones every property has.
+    shared = set.intersection(*[{m["m"] for m in read["property"]["months"]} for read, _ in pairs])
+    for p, (read, _) in zip(props, pairs):
+        seen = [m.get("interest") for m in read["property"]["months"] if m["m"] in shared]
+        p["row"]["interest"] = rules.cents(sum(v or 0 for v in seen)) if any(seen) else None
+        paid = [m.get("principal") for m in read["property"]["months"] if m["m"] in shared]
+        p["row"]["principal"] = rules.cents(sum(v or 0 for v in paid)) if any(paid) else None
+        p["loanFile"] = (read.get("source") or {}).get("extrasId")
+    return rules.loan_questions(props, rules.settled(props, loans_ok),
+                                rules.settled(props, file_ok, "--loan-file-ok"))
 
 
 class BadNumber(ValueError):
@@ -121,6 +155,7 @@ PIECE_SEP = re.compile(r",?\s+[|;~+\-‒–—−]*\s*|\s*[|;~+]+\s*")
 
 
 KEEP_KEYS = {"id", "labelKeys", "runId", "checksId", "sourceId", "setId", "findingId", "finding", "to", "cc", "email", "name",
+             "fileId", "figures", "paymentFigures", "extrasId",
              "profileProperty",
              # Ids and hashes only. File names, titles and scope lines are shown to the student, so they're masked like
              # any label; the scripts compare them masked on both sides.
@@ -206,6 +241,11 @@ def cash_flow(read, found=None):
         cf["blocked"] = found["blocked"]
     if not cf["ncfVerified"] or not cf["netIncomeVerified"]:
         cf["reason"] = found.get("blocked") or fcf.get("reason") or cf.get("reason")
+    # Cash flow with info missing: only the checks work it out, and never for a report whose totals weren't checked.
+    so_far = fcf.get("soFar")
+    if so_far and not cf["ncfVerified"] and not found.get("blocked") and not unverified(read) \
+            and len(so_far.get("months") or []) == len(read["property"]["months"]):
+        cf["soFar"] = so_far
     return cf
 
 
@@ -336,12 +376,18 @@ def main():
     ap.add_argument("--next-review")
     ap.add_argument("--first", action="append", default=[], metavar="ID",
                     help='the finding the briefing says to chase first: F5, or "Property:F5" with more than one property')
+    ap.add_argument("--loans-ok", nargs="+", action="append", default=[], metavar="NAME",
+                    help="Same answer as combine_properties.py: separate loans, or the interest together matches the lender's")
+    ap.add_argument("--loan-file-ok", nargs="+", action="append", default=[], metavar="NAME",
+                    help="The student said each of these properties really paid the amounts in the loan file they share")
+    ap.add_argument("--same-numbers-ok", nargs="+", action="append", default=[], metavar="NAME",
+                    help="Same answer as combine_properties.py: two properties that really do have the same numbers")
     ap.add_argument("--title")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
     profile = load_profile(args.profile)
-    props, seen = [], {}
+    props, seen, pairs = [], {}, []
     for read_path, found_path in args.pair:
         read = strict_json(Path(read_path).read_text(encoding="utf-8"), read_path)
         found = strict_json(Path(found_path).read_text(encoding="utf-8"), found_path)
@@ -369,7 +415,9 @@ def main():
         if read.get("status") == "Needs Review":
             print(f"Warning: {read['property']['name']} didn't tie out. The dashboard will show it on the Data Quality tab.")
         props.append(property_block(read, found))
+        pairs.append((read, found))
 
+    questions = portfolio_questions(pairs, args.loans_ok, args.same_numbers_ok, args.loan_file_ok)
     set_first(props, args.first)
     last = max(m["m"] for p in props for m in p["months"])
     first = min(m["m"] for p in props for m in p["months"])
@@ -378,7 +426,7 @@ def main():
     any_fail = any(c["result"] == "fail" for p in props for c in p["quality"]["checks"])
     any_reader_problem = any(p["quality"]["status"] == "Needs Review" for p in props)
     no_totals_checked = any(p["quality"]["unverified"] for p in props)
-    any_cash_unknown = any(not p["cashFlow"].get("ncfVerified") for p in props)
+    any_cash_unknown = bool(questions) or any(not p["cashFlow"].get("ncfVerified") for p in props)
     status = ("Needs Review" if any_fail or any_reader_problem else "Unverified" if no_totals_checked
               else "Waiting for Data" if any_cash_unknown else "Needs Review" if any_findings else "Ready")
     # --status can only lower certainty, never raise it: a run whose numbers need input can't be labeled Ready or
@@ -402,7 +450,8 @@ def main():
         "meta": {"title": args.title or f"{MON[int(mo) - 1]} {y} Monthly Review",
                  "period": f"{first} to {last}", "generated": datetime.date.today().isoformat(),
                  "status": status, "nextReview": args.next_review},
-        "portfolio": {"reserves": profile.get("reserves"), "freedom": profile.get("freedom")},
+        "portfolio": {"reserves": profile.get("reserves"), "freedom": profile.get("freedom"),
+                      "loanQuestions": questions},
         "properties": props,
         "decisions": log.get("decisions", []),
         "watch": log.get("watch", []),
@@ -420,6 +469,10 @@ def main():
     Path(args.out).write_text(html.replace("__OYN_DATA__", blob), encoding="utf-8")
     print(f"Dashboard written: {args.out} ({len(props)} {'property' if len(props) == 1 else 'properties'}, "
           f"{sum(len(p['findings']) for p in props)} findings, status {status})")
+    for q in questions:
+        print(f"ASK {q}")
+    if questions:
+        print("NOTE The portfolio's net income and cash flow wait for that answer, so one loan isn't counted twice.")
 
 
 if __name__ == "__main__":

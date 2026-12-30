@@ -2,7 +2,7 @@
 
 The exact steps for the **monthly review**, and the keep, refinance or sell comparison. They follow Kat's CEO Review SOP from the course, adapted for the companion.
 
-**What runs in this version:** sections 1 to 6 (intake, the data-quality check, fallbacks, the monthly review, the four patterns, the three tests). Section 10 (keep, refinance or sell) also runs, only when the student asks. The annual self-audit, trackers, statement filing, reminders, SOP templates, scheduled routines and QuickBooks access aren't in this version. If a student asks, teach the idea from their course reference, and say more tools are planned, without promising timing.
+**What runs in this version:** sections 1 to 6 (intake, the data-quality check, fallbacks, the monthly review, the four patterns, the three tests). Section 10 (keep, refinance or sell) also runs, only when the student asks. The annual self-audit, trackers, statement filing, reminders, SOP templates and scheduled routines aren't in this version. (Getting a P&L from their bookkeeping software is: follow the oyn-monthly-review skill's `references/getting-reports.md`.) If a student asks, teach the idea from their course reference, and say more tools are planned, without promising timing.
 
 **How to state a finding:** what the report shows, then a possible cause, then the evidence that would confirm it. A cause is a possibility until someone checks. Never tell the student how a repair must be booked.
 

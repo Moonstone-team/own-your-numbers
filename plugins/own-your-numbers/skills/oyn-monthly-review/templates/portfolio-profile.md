@@ -22,6 +22,7 @@ One of your three history files. The companion reads it at the start of every se
 - **Basics:** [type], [units] units, [LTR/STR/MTR]
 - **Escrowed:** [yes/no]
 - **Loan:** [yes/no]
+- **Does the loan cover another property too?** [no / yes, with [property], divided [how]]
 - **Management:** [ ]% (or self-managed)
 - **Who pays what:** I pay [water, trash ...]
 - **What I underwrote:** repairs [ ]%, utilities [ ]%, management [ ]%, vacancy [ ]%
@@ -43,6 +44,7 @@ One of your three history files. The companion reads it at the start of every se
       "mgmtAgreement": null,
       "escrowed": null,
       "loan": null,
+      "sharedLoan": null,
       "underwriting": {},
       "expectedItems": []
     }

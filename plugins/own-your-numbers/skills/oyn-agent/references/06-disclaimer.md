@@ -18,7 +18,7 @@ One more thing. Before you upload anything, black out account numbers and Social
 
 **Protect your data.** I don't receive what you upload. It stays in your own Claude account, under your settings and anything you choose to share. Before you start, turn off model training in Claude: Settings, then Privacy. That stops your chats being used for routine model training, with some exceptions, such as chats flagged for a safety review or feedback you choose to send. Details: https://privacy.claude.com/en/articles/10023580-is-my-data-used-for-model-training. It doesn't mean nothing is kept, so black out account numbers and Social Security numbers before you upload anything. Never share a password.
 
-**What it costs.** The companion comes with the course, including the dashboard. To use it, you need your own Claude account. In our testing, the Free plan was enough to run the sample review. We haven't confirmed yet that a Free account can add the plugin. Free also has tighter usage limits than paid plans, so if you hit a limit, wait for it to reset or upgrade to a paid plan. Claude Code needs a paid Claude plan. That cost goes to Anthropic, not me.
+**What it costs.** The companion comes with the course, including the dashboard. To use it, you need your own Claude account. You can add the plugin on the Free plan too. Free has tighter usage limits than paid plans, so if you hit a limit, wait for it to reset or upgrade to a paid plan. Claude Code needs a paid Claude plan. That cost goes to Anthropic, not me.
 
 **Who it's for.** This is for investors who want to understand their own books. If you need someone to do your bookkeeping, clean up your books, or prepare your taxes, that's a different service.
 

@@ -141,6 +141,66 @@ def mlabel(m):
     return f"{names[int(mo) - 1]} {y}"
 
 
+SO_FAR_REASONS = {"accrual basis", "basis unknown", "missing interest", "missing principal", "missing CapEx"}
+
+
+def cash_so_far(result, cash, values, blocked):
+    """Cash flow from what the report does show, plus what isn't in it. Always shown with its note.
+    None when a number is in doubt, not just missing: a total didn't tie or wasn't checked, the profile disagrees,
+    or an interest or principal amount is on the report but may be the whole payment."""
+    if blocked or cash.get("reason") not in SO_FAR_REASONS or result["status"] in ("Needs Review", "Unverified"):
+        return None
+    if any(c.get("result") == "fail" for c in result.get("checks", [])):
+        return None
+    months, cover = result["property"]["months"], cash.get("months") or {}
+    labels = [m["m"] for m in months]
+    missing = {}
+    for part in ("interest", "principal", "capex"):
+        gaps = [m for m in labels if (cover.get(m) or {}).get(part, "missing") == "missing"]
+        if part != "capex" and any((m.get(part) or 0) for m in months if m["m"] in gaps):
+            return None
+        if gaps:
+            missing[part] = gaps
+
+    def when(gaps):
+        if len(gaps) == len(labels):
+            return ""
+        runs = []
+        for m in gaps:
+            if runs and labels.index(m) == labels.index(runs[-1][-1]) + 1:
+                runs[-1].append(m)
+            else:
+                runs.append([m])
+        return " for " + ", ".join(mlabel(r[0]) + (f" to {mlabel(r[-1])}" if len(r) > 1 else "") for r in runs)
+
+    names = {"interest": "Mortgage interest", "principal": "Mortgage principal (see your loan statement)",
+             "capex": "CapEx (big replacements or improvements)"}
+    note = [names[p] + when(g) for p, g in missing.items()]
+    # Books caught up at year end can hold several payments in one month, so a blank month isn't always uncounted.
+    if "interest" in missing and any(m.get("interest") for m in months):
+        note[0] += ", unless another month already includes it"
+    basis = ("This is an accrual report. If you enter bills or invoices, some of this money may not have moved yet."
+             if cash["reason"] == "accrual basis" else
+             "The report doesn't say Cash or Accrual. If you enter bills or invoices, some of this money may not have moved yet."
+             if cash["reason"] == "basis unknown" else None)
+    return {"total": round(sum(values), 2), "months": [round(v, 2) for v in values], "missing": note, "basis": basis}
+
+
+def shared_loan(profile):
+    """The profile's sharedLoan as (other properties, how it's divided), or None when the loan covers one property.
+    {"with": ["Oak"], "split": "half each, from my CPA"} is the full answer. A bare name or true means the split
+    was never settled."""
+    value = profile.get("sharedLoan")
+    if not value:
+        return None
+    if isinstance(value, dict):
+        names, split = value.get("with"), str(value.get("split") or "").strip()
+    else:
+        names, split = value, ""
+    names = [names] if isinstance(names, str) else names if isinstance(names, list) else []
+    return [str(x).strip() for x in names if str(x).strip()], split
+
+
 def run(result, profile):
     months = result["property"]["months"]
     labels = [m["m"] for m in months]
@@ -537,7 +597,14 @@ def run(result, profile):
     # A loan shows up as principal on the report or as loan: true in the profile. With a loan and no interest
     # anywhere, "still covers interest" would pass on a missing number, so it waits for the mortgage statement.
     principal_paid = any(col("principal"))
-    no_interest = (not any(col("interest")) and (principal_paid or profile.get("loan") is True)) or not ni_ok
+    # The student already answered for every month with no interest (a 0% loan, or nothing paid), and the reader checked
+    # that answer against the report.
+    answered = set(cash.get("zeroInterestConfirmed") or [])
+    zero_confirmed = ni_ok and not any(col("interest")) and bool(answered) and answered | not_open >= set(labels)
+    if zero_confirmed:
+        notes.append("No mortgage interest on the report. You confirmed that's right for this loan, so interest is $0.")
+    no_interest = (not any(col("interest")) and not zero_confirmed
+                   and (principal_paid or profile.get("loan") is True)) or not ni_ok
     if no_interest and not any(col("interest")):
         notes.append("No mortgage interest anywhere on the report, but this property has a loan"
                      + (" (principal was paid)" if principal_paid else "") + ". The interest test waits for the "
@@ -561,6 +628,23 @@ def run(result, profile):
         blocked = "the profile says there's a loan, but the report was read as having no loan"
     elif no_interest and profile.get("loan") is True and ni_ok and not any(col("interest")):
         blocked = "the profile says there's a loan, but the report has no mortgage interest"
+    # One loan on two or more properties: its interest can sit on each of them, or in full on one and in part on
+    # another. Until the student says how it's divided, this property's share isn't known.
+    shared = shared_loan(profile)
+    if shared:
+        others = " and ".join(shared[0]) or "another property"
+        if shared[1]:
+            notes.append(f"One loan covers this property and {others}, divided this way: {shared[1]}. Add the interest "
+                         "on all of them and compare it with the lender's statement or Form 1098, so it isn't "
+                         "counted twice.")
+        else:
+            notes.append(f"One loan covers this property and {others}. Ask: \"How is that loan divided between them?\" "
+                         "Don't pick a split. If they don't know, it's a question for their bookkeeper or CPA.")
+            blocked = blocked or f"one loan covers this property and {others}, and how it's divided isn't settled"
+    elif (profile.get("sharedLoan") is None and profile.get("_propertyCount", 0) > 1
+          and (any(col("interest")) or principal_paid)):
+        notes.append("Ask once: \"Does this property's loan cover any other property too?\" Save the answer in the "
+                     "profile (sharedLoan).")
     if blocked:
         ocf_ok = ncf_ok = False
     if not ni_ok:
@@ -753,11 +837,15 @@ def run(result, profile):
         # The reader's own cash flow record (per-month coverage and the reason), passed through unchanged.
         "cashFlow": {**cash, "ocfVerified": ocf_ok, "ncfVerified": ncf_ok, "missing": cash.get("missing") or {},
                      "netIncomeVerified": ni_ok and not blocked,
+                     "soFar": None if ncf_ok else cash_so_far(result, cash, ncf, blocked),
                      "reason": blocked or cash.get("reason") or (None if ni_ok else "missing interest")},
         "runId": (result.get("source") or {}).get("runId"),
         # Which profile property these checks used, and an ID over the reader run plus that profile, so a dashboard
         # or history save can refuse a stale pair (same report, changed profile) or the same property twice.
         "profileProperty": profile.get("name"),
+        "sharedLoan": profile.get("sharedLoan"),
+        # What the report itself shows, even when some months are blank. Never a net income or cash flow input.
+        "interestOnReport": round(sum(zero(col("interest"))), 2) if any(col("interest")) else None,
         **({"confirmed": profile["_confirmed"]} if (profile.get("_confirmed") or {}).get("labels") else {}),
         "checksId": checks_id((result.get("source") or {}).get("runId"), profile),
         "findings": findings,
@@ -1066,6 +1154,15 @@ def main():
     print(f"NOI {money(t['noi'])} | Net income (NOI less interest) {money(t['netIncome'])} | "
           f"Operating CF {money(t['operatingCashFlow'])} "
           f"| Net CF {money(t['netCashFlow'])}")
+    five = out["fiveQuestions"]["madeMoney"]
+    if five["lastMonthNetIncome"] is not None:
+        last_cf = five["lastMonthNetCashFlow"]
+        print(f"THIS MONTH ({out['period'][-7:]}): Net income {money(five['lastMonthNetIncome'])} | "
+              f"Net CF {money(last_cf) if last_cf is not None else 'needs input'}")
+    so_far = out["cashFlow"].get("soFar")
+    if so_far:
+        print(f"  CASH FLOW {money(so_far['total'])}, with info missing. Not counted: "
+              + ("; ".join(so_far["missing"]) or "nothing") + "." + (f" {so_far['basis']}" if so_far["basis"] else ""))
     for f in out["findings"]:
         print(f"  {f['id']} [{f['pattern']}] {f['what']}")
     for g in out["goodNews"]:

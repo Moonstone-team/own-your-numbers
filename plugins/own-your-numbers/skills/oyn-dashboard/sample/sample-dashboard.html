@@ -191,8 +191,20 @@
     return "Needs input: this needs the mortgage principal and CapEx for every month. Ask for the mortgage statement, or confirm there is no loan.";
   }
 
+  // Cash flow from what the report shows, when some of it is missing. Always with its note, and never in green.
+  function soFar(p) { return (p.cashFlow || {}).soFar || null; }
+  function soFarNote(s) {
+    var gaps = s.missing || [];
+    return '<div class="card" style="margin-top:16px"><h3>This cash flow is missing info</h3>' +
+      (gaps.length ? "<p>Not counted yet:</p><ul class=\"clean\">" + gaps.map(function (g) { return "<li>" + esc(g) + "</li>"; }).join("") + "</ul>" : "") +
+      (s.basis ? "<p>" + esc(s.basis) + "</p>" : "") +
+      (gaps.length ? "<p><b>Your real cash flow is probably lower.</b> Add what's missing to see the final number.</p>" : "") + "</div>";
+  }
+
   function bars(values, labels, opts) {
     // Net cash flow by month: green above zero, red below. Inline SVG, no libraries.
+    var part = opts && opts.cf && opts.cf.soFar;
+    if (part) values = part.months;
     if (values.every(function (v) { return v === null; }))
       return '<p class="muted">' + reasonText(opts && opts.cf) + "</p>";
     var w = 640, h = 190, pad = 28, n = values.length, fs = 20;
@@ -204,7 +216,7 @@
       var bh = Math.abs(v) / max * (mid - 12), x = pad + k * step + (step - bw) / 2;
       var y = v >= 0 ? mid - bh : mid;
       s += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + Math.max(bh, 1).toFixed(1) +
-        '" rx="2" fill="' + (v >= 0 ? "#4A9E6F" : "#C75050") + '"><title>' + mlab(labels[k]) + ": " + money(v) + "</title></rect>";
+        '" rx="2" fill="' + (part ? "#A89A86" : v >= 0 ? "#4A9E6F" : "#C75050") + '"><title>' + mlab(labels[k]) + ": " + money(v) + "</title></rect>";
       s += '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (h + 24) + '" font-size="' + fs + '" fill="#555555" text-anchor="middle">' + monTick(labels[k], n) + "</text>";
     });
     return s + "</svg>";
@@ -289,11 +301,12 @@
     h += row(NAMES.principal, c.col("principal"), "", bucketKey("principal"), c.gaps("principal"));
     h += row("Operating cash flow (before CapEx)", c.ocf, "sum");
     h += row(NAMES.capex, c.col("capex"), "", bucketKey("capex"), c.gaps("capex"));
-    h += row("Net cash flow", c.ncf, "sum");
+    var part = soFar(p);
+    h += part ? row("Cash flow (missing info)", part.months, "sum") : row("Net cash flow", c.ncf, "sum");
     // Pinned to the bottom of the screen while the table is in view, so a tap far down the table still shows it.
     h += '</tbody></table></div><div class="card hl-note" id="hl-note" aria-live="polite">Tap a highlighted cell to see its finding here.</div></div>';
 
-    h += '<div class="grid2" style="margin-top:16px"><div class="card"><h3>Net cash flow by month</h3>' + bars(c.ncf, c.labels, { title: "Net cash flow by month", cf: p.cashFlow }) + "</div>";
+    h += '<div class="grid2" style="margin-top:16px"><div class="card"><h3>' + (part ? "Cash flow by month (missing info)" : "Net cash flow by month") + "</h3>" + bars(c.ncf, c.labels, { title: part ? "Cash flow by month (missing info)" : "Net cash flow by month", cf: p.cashFlow }) + "</div>";
     h += '<div class="card"><h3>The ratio: each expense divided by gross income</h3>' + ratioTable(p) + "</div></div>";
     return h;
   }
@@ -312,7 +325,7 @@
   function tests(p) {
     var c = calc(p), t = [
       ["Is the rent covering the operating expenses?", "NOI", sum(c.noi), c.noi],
-      ["Is it still covering the interest?", "Net income", sum(c.ni), c.ni],
+      ["Is it still covering the interest?", "Net income", tot(c.ni), c.ni],
       ["Is it still covering the principal?", "Operating cash flow", tot(c.ocf), c.ocf]];
     var h = '<div class="ladder">';
     t.forEach(function (x, i) {
@@ -382,9 +395,9 @@
     return '<div class="chart-key"><span><i style="background:#1C1A1A"></i>Income</span><span><i style="background:#A89A86"></i>Operating expenses</span></div>' + s + "</svg>";
   }
 
-  function cashFlowTable(c) {
+  function cashFlowTable(c, part) {
     var cols = [["Income", c.income], ["Operating expenses", c.opex], ["NOI", c.noi],
-      ["Mortgage (principal + interest)", c.mortgage], ["CapEx", c.capex], ["Net cash flow", c.ncf]];
+      ["Mortgage (principal + interest)", c.mortgage], ["CapEx", c.capex], part ? ["Cash flow (missing info)", part.months] : ["Net cash flow", c.ncf]];
     var h = SCROLL_HINT + '<div class="scroll"><table><thead><tr><th>Month</th>' + cols.map(function (x) { return '<th class="num">' + x[0] + "</th>"; }).join("") + "</tr></thead><tbody>";
     c.labels.forEach(function (m, k) {
       h += "<tr><td>" + mlab(m) + "</td>" + cols.map(function (x, i) {
@@ -402,13 +415,20 @@
     h += kpi("Income", sum(c.income), lastLab + ": " + money(c.income[last]), "#1C1A1A");
     h += kpi("Operating expenses", sum(c.opex), lastLab + ": " + money(c.opex[last]), "#A89A86");
     h += kpi("Net operating income", sum(c.noi), lastLab + ": " + money(c.noi[last]), "#6B625E");
-    h += kpi("Net cash flow", tot(c.ncf), lastLab + ": " + need(c.ncf[last]), tot(c.ncf) == null ? "#A89A86" : tot(c.ncf) < 0 ? "#C75050" : "#4A9E6F");
-    h += "</div>";
+    var part = soFar(p);
+    h += part ? kpi("Cash flow", part.total, "Missing info: see the note below", "#A89A86")
+      : kpi("Net cash flow", tot(c.ncf), lastLab + ": " + need(c.ncf[last]), tot(c.ncf) == null ? "#A89A86" : tot(c.ncf) < 0 ? "#C75050" : "#4A9E6F");
+    h += "</div>" + (part ? soFarNote(part) : "");
+    // Why the status says Waiting for Data, on the first tab they see.
+    ((DATA.portfolio || {}).loanQuestions || []).forEach(function (q) {
+      h += '<div class="chase" style="margin-top:16px"><h3>One question before the loan is added up</h3><p>' + esc(q) + "</p></div>";
+    });
     h += '<div class="grid2" style="margin-top:16px"><div class="card" style="min-width:0"><h3>Income and expenses by month</h3>' + incomeExpenseChart(c) + "</div>";
     h += '<div class="card" style="min-width:0"><h3>Where the money went</h3>' + donut(p, c) + "</div></div>";
-    h += '<div class="card" style="margin-top:16px;min-width:0"><h3>Net cash flow by month</h3><div class="chart-key"><span><i style="background:#4A9E6F"></i>Cash in</span><span><i style="background:#C75050"></i>Cash out</span></div>' +
-      bars(c.ncf, c.labels, { title: "Net cash flow by month", cf: p.cashFlow }) + "</div>";
-    h += "<h2>Monthly cash flow</h2>" + cashFlowTable(c);
+    h += '<div class="card" style="margin-top:16px;min-width:0"><h3>' + (part ? "Cash flow by month (missing info)" : "Net cash flow by month") + "</h3>" +
+      (part ? "" : '<div class="chart-key"><span><i style="background:#4A9E6F"></i>Cash in</span><span><i style="background:#C75050"></i>Cash out</span></div>') +
+      bars(c.ncf, c.labels, { title: part ? "Cash flow by month (missing info)" : "Net cash flow by month", cf: p.cashFlow }) + "</div>";
+    h += "<h2>Monthly cash flow</h2>" + cashFlowTable(c, part);
     var top = chaseFirst(p);
     if (top) h += '<div class="chase" style="margin-top:18px"><h3>The one thing to chase first</h3><p><b>' + esc(top.line) + ":</b> " + esc(top.what) + "</p><p>" + esc(top.ask) + "</p></div>";
     return h;
@@ -421,6 +441,9 @@
     var common = all.length ? all[0].labels.filter(function (m) { return idx.every(function (o) { return m in o; }); }).sort() : [];
     var same = all.every(function (c) { return c.n === common.length; });
     var h = "";
+    // One loan may be counted on two properties: anything with the loan in it waits for the student's answer.
+    var ask = (DATA.portfolio || {}).loanQuestions || [];
+    var loanLine = function (k) { return ask.length > 0 && (k === "ni" || k === "ocf" || k === "ncf"); };
     var cover = '<div class="card" style="margin-bottom:12px"><p><b>Your properties cover different months.</b></p><ul class="clean">' +
       props.map(function (p, i) { var c = all[i]; return "<li>" + esc(p.name) + ": " + mlab(c.labels[0]) + " to " + mlab(c.labels[c.n - 1]) + "</li>"; }).join("") + "</ul>";
     if (!common.length) {
@@ -430,7 +453,7 @@
       var span = mlab(common[0]) + " to " + mlab(common[common.length - 1]);
       if (!same) h += cover + "<p>The portfolio totals below cover only the " + common.length + " months every property has: " + span + ".</p></div>";
       // A portfolio number is unknown if any property's number for those months is unknown.
-      var at = function (k, m) { var vs = all.map(function (c, i) { return c[k][idx[i][m]]; }); return vs.some(function (v) { return v === null; }) ? null : sum(vs); };
+      var at = function (k, m) { if (loanLine(k)) return null; var vs = all.map(function (c, i) { return c[k][idx[i][m]]; }); return vs.some(function (v) { return v === null; }) ? null : sum(vs); };
       var T = function (k) { var vs = common.map(function (m) { return at(k, m); }); return vs.some(function (v) { return v === null; }) ? null : sum(vs); };
       var lastM = common[common.length - 1], lastLab = mlab(lastM);
       var last = function (k) { return at(k, lastM); };
@@ -438,10 +461,24 @@
       h += kpi("Gross income", T("income"), lastLab + ": " + money(last("income")));
       h += kpi("Operating expenses", T("opex"), lastLab + ": " + money(last("opex")));
       h += kpi("NOI", T("noi"), lastLab + ": " + money(last("noi")), "#1C1A1A");
-      h += kpi("Net income", T("ni"), lastLab + ": " + money(last("ni")));
+      h += kpi("Net income", T("ni"), lastLab + ": " + need(last("ni")));
       h += kpi("Operating cash flow", T("ocf"), "before CapEx", "#4A9E6F");
-      h += kpi("Net cash flow", T("ncf"), lastLab + ": " + need(last("ncf")), T("ncf") == null ? "#A89A86" : T("ncf") < 0 ? "#C75050" : "#4A9E6F");
-      h += "</div>";
+      // One property with info missing makes the portfolio number a "missing info" number too, and it names which.
+      var gapped = props.filter(function (p) { return soFar(p); });
+      var known = !ask.length && props.every(function (p) { return soFar(p) || (p.cashFlow || {}).ncfVerified; });
+      if (gapped.length && known) {
+        var part = sum(common.map(function (m) { return sum(all.map(function (c, i) { return (soFar(props[i]) ? soFar(props[i]).months : c.ncf)[idx[i][m]]; })); }));
+        h += kpi("Cash flow", part, "Missing info: see the note below", "#A89A86") + "</div>";
+        h += gapped.length === 1 && props.length === 1 ? soFarNote(soFar(gapped[0])) : '<div class="card" style="margin-top:16px"><h3>This cash flow is missing info</h3><ul class="clean">' +
+          gapped.map(function (p) { var s = soFar(p); return "<li><b>" + esc(p.name) + ":</b> " + esc((s.missing || []).concat(s.basis || []).join("; ")) + "</li>"; }).join("") +
+          "</ul>" + (gapped.some(function (p) { return soFar(p).missing.length; }) ? "<p><b>Your real cash flow is probably lower.</b> Add what's missing to see the final number.</p>" : "") + "</div>";
+      } else {
+        h += kpi("Net cash flow", T("ncf"), lastLab + ": " + need(last("ncf")), T("ncf") == null ? "#A89A86" : T("ncf") < 0 ? "#C75050" : "#4A9E6F");
+        h += "</div>";
+      }
+      if (ask.length) h += '<div class="card" style="margin-top:16px"><h3>One answer needed before the loan is added up</h3><ul class="clean">' +
+        ask.map(function (q) { return "<li>" + esc(q) + "</li>"; }).join("") +
+        "</ul><p>Net income and cash flow for all properties together wait for it, so one loan isn't counted twice. Each property's own numbers still show.</p></div>";
     }
     var pf = DATA.portfolio || {};
     var fr = pf.freedom, res = pf.reserves;
@@ -451,7 +488,7 @@
         var monthly = !common.length || T("ncf") == null ? null : T("ncf") / common.length;
         // Name the part that's actually missing (interest, principal, CapEx, basis), from the property that lacks it.
         var gap = (DATA.properties || []).filter(function (q) { return !(q.cashFlow || {}).ncfVerified; })[0];
-        if (monthly == null) h += '<div class="card"><h3>Freedom number</h3><p>' + (common.length ? reasonText(gap ? gap.cashFlow : null)
+        if (monthly == null) h += '<div class="card"><h3>Freedom number</h3><p>' + (common.length ? (ask.length && !gap ? "Needs input: first, the loan question above." : reasonText(gap ? gap.cashFlow : null))
           : "Needs input: no month is covered by every property.") + "</p></div>";
         else h += '<div class="card"><h3>Freedom number</h3><p>Average net cash flow: <b>' + money(monthly) + "</b> a month.</p><ul class=\"clean\">" +
           [["Lean", fr.lean], ["Mid", fr.mid], ["Fat", fr.fat]].filter(function (x) { return x[1]; }).map(function (x) {
@@ -485,6 +522,15 @@
     return fs.filter(function (f) { return p.chaseFirst && f.id === p.chaseFirst; })[0] || fs[0];
   }
 
+  // No findings isn't the same as nothing to check: say so while a number the review needs is still missing.
+  function noFindings(p) {
+    var cf = p.cashFlow || {}, q = p.quality || {};
+    if (cf.ncfVerified && !q.unverified) return '<p class="muted">Nothing flagged in these months.</p>';
+    return "<div class=\"card\"><p><b>This review isn't finished yet.</b> The four patterns didn't flag anything in the numbers so far, but the review still needs something from you.</p><p>" +
+      (cf.ncfVerified ? "Not verified: the report had no totals to check against. Export it again with totals." : reasonText(cf)) +
+      "</p><p>Your Monthly Briefing lists everything to check.</p></div>";
+  }
+
   function findingsTab(p) {
     var fs = p.findings || [];
     var h = "";
@@ -494,7 +540,7 @@
         "</p><p>" + esc(top.ask) + "</p></div>";
     }
     h += "<h2>Findings for " + esc(p.name) + " (" + fs.length + ")</h2>";
-    h += fs.length ? '<div class="grid2">' + fs.map(findingCard).join("") + "</div>" : '<p class="muted">Nothing flagged this month.</p>';
+    h += fs.length ? '<div class="grid2">' + fs.map(findingCard).join("") + "</div>" : noFindings(p);
     if ((p.goodNews || []).length) {
       h += "<h2>What's fine</h2><div class=\"grid2\">" + p.goodNews.map(function (g) {
         return '<div class="card find good"><span class="badge b-good">Good news</span><b>' + esc(g.line) + "</b><p>" + esc(g.what) + " " + esc(g.note || "") + "</p></div>"; }).join("") + "</div>";

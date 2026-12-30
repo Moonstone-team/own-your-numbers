@@ -4,7 +4,8 @@
 Usage:
   python read_pl.py REPORT.csv|REPORT.xlsx [--property NAME] [--extras LOAN_CAPEX.csv] [--no-loan] [--no-capex] [--no-payment MONTH] [--zero-interest-ok MONTH]
       [--loan-start LINE MONTH] [--loan-end LINE MONTH]
-                    [--all-months] [--basis cash] [--rent-account NAME] [--out result.json]
+                    [--all-months] [--basis cash] [--rent-account NAME] [--no-expenses]
+                    [--negative-means payment|refund] [--out result.json]
 
 Status: Ready (income and expenses tied out, cash flow known), Waiting for Data (tied out, but principal/CapEx
 or the report's basis is still needed), Unverified (income or expenses had no report total to check against),
@@ -19,6 +20,7 @@ import calendar
 import csv
 import datetime
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -47,14 +49,60 @@ SUMMARY = {
     "loan paydown + capex": "paydownPlusCapex",
 }
 # Which accounts a matching summary row proves, month by month.
-SUMMARY_COVERS = {"grossProfit": set(INCOME), "noi": set(INCOME + OPEX), "netIncome": set(INCOME + OPEX + ["interest"]),
+SUMMARY_COVERS = {"netOtherIncome": set(INCOME + OPEX + ["interest"]), "paydownPlusCapex": set(), "grossProfit": set(INCOME), "noi": set(INCOME + OPEX), "netIncome": set(INCOME + OPEX + ["interest"]),
                   "ocf": set(INCOME + OPEX + ["interest", "principal"]),
                   "ncf": set(INCOME + OPEX + ["interest", "principal", "capex"])}
 
 # Word boundaries matter here: "Owner Insurance" is an expense and "Drawer pulls" is a repair, not owner money.
-EXCLUDE = re.compile(r"depreciation|amortization|\bowner'?s?\s+(draws?|distributions?|contributions?|equity)\b|"
-                     r"\bdraws?\b|\bdistributions?\b|\bcontributions?\b|\btransfers?\b|"
-                     r"income tax|gain on|loss on|sale of", re.I)
+MOVED = r"(draws?|distributions?|contributions?|transfers?)"
+PERSON = r"(owners?|owner's|partners?|members?|shareholders?|investors?|personal)"
+# Words that say nothing about whose money it is. With one of SURE_WORDS and nothing else, it's the owner's own money.
+OWNER_WORDS = set("owner owners partner partners member members shareholder shareholders investor investors equity capital personal draw draws "
+                  "distribution distributions contribution contributions transfer transfers to from between of the and for my our s in out tax taxes "
+                  "account accounts checking savings bank money funds cash other net".split())
+SURE_WORDS = set("draw draws distribution distributions equity capital personal checking savings".split())
+NOT_OPERATING = re.compile(r"depreciation|amortization|\bowner'?s?\s+equity\b|income tax(?!.*\b(prep|preparation|filing|return|service)s?\b)|"
+                           r"\b(gain|loss)\s+on\b(?!.*\b(damage|casualty|fire|flood|storm)\b).*\b(sales?|dispos\w+|assets?|property|real estate|exchange|investments?|refinanc\w*|extinguishment)\b|"
+                           r"\bsale of\b.*\b(property|assets?|real estate|home|house|building|rental|land|vehicle|equipment)\b", re.I)
+MOVED_NAME = re.compile(r"\b" + MOVED + r"\b", re.I)
+PERSON_NAME = re.compile(r"\b" + PERSON + r"\b", re.I)
+# "Wire Transfer Fees", "Contractor Draws" and "HOA Capital Contribution" are costs, when no owner is named.
+MOVED_COST = re.compile(r"\b(fees?|charges?|contractors?|hoa|association|condo|transfer tax(es)?)\b", re.I)
+# With an owner named, only these leave a doubt: "Owners Association Transfer Fee".
+OWN_ACCOUNT = re.compile(r"\b(savings?|checking|reserves?|money market|sinking fund)\b", re.I)
+SURE_COST = re.compile(r"\b(fees?|charges?|contractors?|transfer tax(es)?)\b", re.I)
+PERSON_COST = re.compile(r"\b(fees?|charges?|association|transfer tax(es)?)\b", re.I)
+UNSURE_NAME = re.compile(r"\b(gain|loss)\s+on\b(?!.*\b(bad debts?|rents?|tenants?|theft|deposits?)\b)|\bsale of\b", re.I)
+# Rent that a housing program or the tenant pays is income, whatever the program calls it.
+RENT_HELP = re.compile(r"^(?!.*\b(deposits?|reserves?|capital|equity|savings)\b).*(\bhap\b|\bhousing\b|\bsection 8\b|\bsubsid|"
+                       r"\btenant'?s?\s+((rent|rental|utility|utilities)\s+)?(contributions?|portion|share)\b)", re.I)
+
+
+def owner_money(label, income=False):
+    """"owner" when the name leaves no doubt that it isn't part of running the property, "ask" when it could be either, or None."""
+    if NOT_OPERATING.search(label):
+        return "owner"
+    if MOVED_NAME.search(label):
+        if PERSON_NAME.search(label):  # the owner's name outranks a cost word: "Owner Draw - Condo"
+            return "ask" if PERSON_COST.search(label) else "owner"
+        if OWN_ACCOUNT.search(label) and not SURE_COST.search(label):  # "Transfer to Condo Savings" is the owner's own money
+            association, reserve = re.search(r"\bhoa\b|association", label, re.I), re.search(r"\breserves?\b|sinking", label, re.I)
+            if not (association and reserve and re.search(r"contribution", label, re.I)):  # "HOA Reserve Contribution" is a cost
+                words = set(re.findall(r"[a-z]+", label.lower()))
+                sure = re.search(r"\btransfers?\b", label, re.I) and not association and not reserve
+                return "owner" if sure and words <= OWNER_WORDS | {"condo", "market", "saving"} and words & {"savings", "saving", "checking", "market"} else "ask"
+        if MOVED_COST.search(label):  # "Transfer to Condo" could be a bill, or the owner's money
+            return "ask" if income or not SURE_COST.search(label) and re.search(r"\btransfers?\b", label, re.I) else None
+        words = set(re.findall(r"[a-z]+", label.lower()))
+        return "owner" if words <= OWNER_WORDS and words & SURE_WORDS else "ask"  # "Bank Transfers" could be rent, or a bill
+    return "ask" if UNSURE_NAME.search(label) else None
+
+
+OWNER_ASK = "Could be a cost of the property, or money moved to or from an owner or a savings account. Ask which."
+OWNER_ASK_INCOME = "Could be income from the property, or money moved in from an owner or a savings account. Ask which."
+# A section or group of big replacements and improvements. What's in it is CapEx, whatever each line is called.
+CAPEX_GROUP = re.compile(r"\bcap\W?ex\b|\bcapital\s+(improvement|expend|expense|cost|project|replacement)|"
+                         r"^\W*((building|property|major)\s+)?(improvements?|replacements?)\W*$", re.I)
 # Selling the property isn't operating it: the gain, and every cost of the sale, by name or by group (real exports).
 SALE = re.compile(r"\b(gain|loss)\b.*\bsale\b|\bsale\b.*\b(gain|loss)\b|\bsale\s+(costs?|proceeds)\b|gain\s*[(/&]\s*(or\s+)?loss|"
                   r"depreciation reversal", re.I)
@@ -66,10 +114,44 @@ REPORT_TYPE = re.compile(r"^(profit\s*(and|&)\s*loss|p\s*&\s*l\b|income statemen
 DATE_LINE = re.compile(r"\b(19|20)\d\d\b|\b(cash|accrual)\s+basis\b", re.I)
 UNCATEGORIZED = re.compile(r"uncategori|ask my accountant|suspense|not specified", re.I)
 # A whole mortgage or escrow payment mixes interest, principal and escrow, so no single bucket is right.
+
+
+def group_says(group, label, income):
+    """What a group's name says about a line in it: "owner" (not part of running the property), "ask", or None (the line's
+    own name decides). The line's own name comes first when it's plain, because a group can hold two kinds of money."""
+    sale, says = SALE.search(group), owner_money(group, income)
+    if not sale and not says:
+        return None
+    own = next((bucket for bucket, rx in GROUP_RULES if rx.search(label)), None)
+    if income and RENT_WORD.search(label):
+        return None if says == "ask" else "ask"
+    paper = re.search(r"depreciation|amortization", group, re.I)
+    if paper and own in ("interest", "principal") and not re.search(r"\brate\b|\bbuy|point|\bcosts?\b|\bfees?\b", label, re.I):
+        return None  # "Loan Amortization" holding the loan's interest and principal
+    plain = own in ("taxes", "insurance", "hoa", "mgmt", "utilities", "interest", "principal")
+    # "Taxes & Depreciation" and "Owner Draws & Reimbursements" hold a cost next to money that isn't one.
+    others = [x for x in re.split(r"\s*(?:&|\+|/|,|\band\b)\s*", group) if x and not SALE.search(x) and not owner_money(x, income)
+              and not set(re.findall(r"[a-z]+", x.lower())) <= OWNER_WORDS - {"tax", "taxes"} | {"gain", "loss", "or"}]
+    if len(others) and re.search(r"&|\+|/|,|\band\b", group) and any(
+            re.search(r"reimburs|expens|\bcosts?\b|\bfees?\b|bank|office|suppl|\bother\b", x, re.I) or any(rx.search(x) for _, rx in GROUP_RULES) for x in others):
+        return None if plain else "ask"
+    return "ask" if paper and plain else "owner" if sale else says
+
+
 # A whole loan payment, under any name: "Loan Payment", "Mortgage Pmt", "HELOC payments".
-WHOLE_PAYMENT = re.compile(r"mortgage payment|\b(loan|mortgage|heloc|note)\b.*\b(payments?|pmts?)\b", re.I)
+WHOLE_NAMES = (r"mortgage payment|\b(loan|mortgage|heloc|note)\b.*\b(payments?|pmts?)\b|\bdebt service\b|\bpiti\b|\bp\s*&\s*i\b|"
+               r"\b(loan|mortgage|heloc|note)\b(?!.*(princ|interest)).*\brepayments?\b")
+WHOLE_PAYMENT = re.compile(WHOLE_NAMES, re.I)
+# "Debt Service - Interest" and "Loan Principal Payments" name the one part they hold.
+INTEREST_PART, PRINCIPAL_PART = re.compile(r"\bint(erest)?\b", re.I), re.compile(r"\bprinc(ipal)?\b", re.I)
+
+
+def one_part(label):
+    return bool(INTEREST_PART.search(label)) != bool(PRINCIPAL_PART.search(label)) and not re.search(r"escrow|insurance|\btax", label, re.I)
+
+
 ESCROWED_COST = re.compile(r"\btax|insurance|\bhazard\b|\bpmi\b", re.I)
-LUMP_PAYMENT = re.compile(r"mortgage payment|\bescrow|\b(loan|mortgage|heloc|note)\b.*\b(payments?|pmts?)\b", re.I)
+LUMP_PAYMENT = re.compile(r"\bescrow|" + WHOLE_NAMES, re.I)
 LUMP_NOTE = ("A whole mortgage or escrow payment. Split it into interest, principal and escrow "
              "(taxes and insurance) using the mortgage statement.")
 # Only real property-tax accounts are property taxes. Tax prep, sales, lodging and payroll tax are not.
@@ -102,8 +184,8 @@ LOAN_LINE_NOTE = ("Named for a loan, not for interest, so it was counted as that
                   "interest (no principal or fees).")
 RULES = [  # order matters: first match wins
     ("principal", re.compile(r"principal|loan paydown", re.I)),
-    ("capex", re.compile(r"capex|capital (improvement|expend)|improvement", re.I)),
-    ("interest", re.compile(r"interest|\b(mortgage|mtg|loan|heloc|note)\b.*\bint\b", re.I)),  # "Mortgage Int"
+    ("capex", re.compile(r"capex|capital (improvement|expend)|improvement(?!\s+district)", re.I)),
+    ("interest", re.compile(r"(?<!p)interest|\b(mortgage|mtg|loan|heloc|note)\b.*\bint\b", re.I)),  # "Mortgage Int"
     ("taxes", PROPERTY_TAX),
     ("insurance", re.compile(r"insurance", re.I)),
     ("hoa", re.compile(r"\bhoa\b|association", re.I)),
@@ -145,16 +227,28 @@ LOAN_WORDS = {"interest", "int", "principal", "payment", "payments", "pmt", "pmt
               "expenses", "loan", "loans", "other", "the", "of", "on", "for", "to", "and", "debt", "service", "from",
               "reduction", "no", "line", "account", "acct", "princ", "down", "extra", "additional", "curtailment", "lump", "sum",
               "regular", "monthly", "rental", "property"}
+# What a loan file's other columns are called when they're only information about the loan.
+LOAN_FILE_WORDS = LOAN_WORDS | set(
+    "mortgage mtg heloc home equity credit seller note notes first second third st nd rd balance bal remaining beginning ending opening closing "
+    "starting outstanding unpaid current original amount interest rate apr percent escrow tax taxes insurance pmi fee fees late lender bank "
+    "servicer term zip date due day days month months year number num id total period address name type status "
+    "homeowner homeowners hoi mip hazard flood cumulative check scheduled required accrued".split())
+# One of these says what a column is. Without one ("Other", "Extra", a loan's own name) nobody can tell, so it's asked about.
+INFO_WORDS = set("interest int escrow tax taxes insurance pmi mip hoi fee fees late balance bal rate apr percent number num id zip date day days "
+                 "month months year term period payment payments pmt pmts".split())
+NOT_MONEY_PAID = set("balance bal rate apr percent number num id zip date day days month months year term period cumulative ytd".split())
+WHOLE_WORDS = {"total", "totals", "amount", "paid", "sum", "all", "monthly"}
 LOAN_SAME = {"mtg": "mortgage", "mortgages": "mortgage", "mort": "mortgage", "loc": "heloc", "helocs": "heloc",
              "first": "1", "1st": "1", "second": "2", "2nd": "2", "third": "3", "3rd": "3"}
 LOAN_KINDS = {"mortgage", "heloc", "seller"}
-NOT_PAID_PRINCIPAL = re.compile(r"balance|\bbal\b|remaining|beginning|ending|opening|closing|starting|outstanding|unpaid|owed|owing|"
+NOT_PAID_PRINCIPAL = re.compile(r"balance|\bdue\b|scheduled|expected|\bbal\b|remaining|beginning|ending|opening|closing|starting|outstanding|unpaid|owed|owing|"
                                r"total|current|\bleft\b|\bafter\b|\bbefore\b|original|cumulative|to date|\bytd\b|\bloan amount\b|"
                                r"^(?=.*\bint(erest)?\b)(?=.*(\band\b|[&+/,]))", re.I)
 PRINCIPAL_WORD = re.compile(r"\bprinc(ipal)?\b|\bpay\W?downs?\b", re.I)
 NO_INTEREST = ("{line}: principal was paid on this loan, but no interest shows in any month. Is it a 0% loan? If yes, run "
                "again with --zero-interest-ok \"{line}\" all.{same} If not, the interest isn't on this report (a filter can hide "
                "it, or the books may not have it): ask for the loan statement and a corrected report.")
+CAPEX_WORD = re.compile(r"cap\W?ex|capital|improvement|replacement|renovat|rehab|remodel", re.I)
 EXTRA_PRINCIPAL = re.compile(r"\b(extra|additional|curtailment|lump)\b", re.I)
 # Account names that read like instructions or links. They're data, but they shouldn't flow into drafts.
 SUSPECT = re.compile(
@@ -225,6 +319,7 @@ PIECE_SEP = re.compile(r",?\s+[|;~+\-‒–—−]*\s*|\s*[|;~+]+\s*")
 
 
 KEEP_KEYS = {"id", "labelKeys", "runId", "checksId", "sourceId", "setId", "findingId", "finding", "to", "cc", "email", "name",
+             "fileId", "figures", "paymentFigures", "extrasId",
              "profileProperty",
              # Ids and hashes only. File names, titles and scope lines are shown to the student, so they're masked like
              # any label; the scripts compare them masked on both sides.
@@ -369,6 +464,29 @@ def parse_month(text, fallback_year=None):
     return None
 
 
+FILE_DATE = re.compile(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})(\s+0?0:00(:00)?)?")
+
+
+def file_months(cells, fallback_year=None):
+    """The month of each row in a loan file. Excel writes "Sep 2026" as 9/1/2026, so dates count too, month first as US
+    Excel writes them. Returns the months, and the dates that could be read two ways."""
+    texts = [str(c or "").strip() for c in cells]
+    dates = [FILE_DATE.fullmatch(t) for t in texts]
+    parts = [(int(m.group(1)), int(m.group(2))) for m in dates if m]
+    days = {d for _, d in parts}
+    clear = all(1 <= m <= 12 and 1 <= d <= 31 for m, d in parts) and (days <= {1} or any(d > 12 for d in days) or len(days) == 1 and len(parts) > 1)
+    out = []
+    for t, m in zip(texts, dates):
+        iso = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})([ T]00:00(:00)?)?", t)
+        if iso and 1 <= int(iso.group(2)) <= 12:
+            out.append(f"{iso.group(1)}-{iso.group(2)}")
+        elif m:
+            out.append(f"{int(m.group(3)) % 100 + 2000:04d}-{int(m.group(1)):02d}" if clear else None)
+        else:
+            out.append(parse_month(t, fallback_year))
+    return out, [] if clear else [t for t, m in zip(texts, dates) if m]
+
+
 def is_month_row(cells, fallback_year=None):
     """The row that names the columns: three or more months, or a short report's one or two months beside a Total."""
     found = [j for j, c in enumerate(cells) if parse_month(c, fallback_year) or day_range(c)]
@@ -376,6 +494,29 @@ def is_month_row(cells, fallback_year=None):
         return True
     names = {str(c).strip().lower() for c in cells[1:] if c is not None}
     return bool(found) and found[0] > 0 and "total" in names
+
+
+HEADER_WORD = re.compile(r"\W*(((gl|g/l|general ledger|ledger|distribution|full|chart of|income|expense|p&l)\s+)*"
+                         r"(accounts?|acct|categor(y|ies)|description|name|line( item)?|item|details?)"
+                         r"(\s+(names?|titles?|descriptions?|types?|numbers?|no|codes?|lines?|items?))*|"
+                         r"income( and |/| & )expenses?)?\W*", re.I)
+
+
+def month_row(rows, fallback_year=None):
+    """Index of the row that names the month columns, or None. A one- or two-month report often has no Total column:
+    then it's the last row of only months, under a blank or a column heading, right above the first amount."""
+    strict = next((i for i, cells in enumerate(rows) if is_month_row(cells, fallback_year)), None)
+    if strict is not None:
+        return strict
+    found = None
+    for i, cells in enumerate(rows):
+        filled = [(j, c) for j, c in enumerate(cells) if str(c if c is not None else "").strip()]
+        months = [j for j, c in filled if j and (parse_month(c, fallback_year) or day_range(c))]
+        if months and all(j in months or j == 0 for j, _ in filled) and HEADER_WORD.fullmatch(str(cells[0] or "")):
+            found = (i, months)
+        elif found and any(j < len(cells) and try_number(cells[j]) is not None for j in found[1]):
+            return found[0]
+    return None
 
 
 REF = r"\$?([A-Z]{1,3})\$?(\d{1,6})"
@@ -423,7 +564,7 @@ def formula_value(ws, text, depth=0):
 def pick_sheet(book, sheet, property_name):
     """The sheet to read. A workbook with one P&L per property never has one picked quietly (real exports)."""
     def has_months(ws):
-        return any(is_month_row(r, "2000") for r in ws.iter_rows(max_row=40, values_only=True))
+        return month_row([list(r) for r in ws.iter_rows(max_row=60, values_only=True)], "2000") is not None
     reports = [ws for ws in book.worksheets if has_months(ws)]
     if len(reports) < 2 and not sheet:
         return (reports or [book.active])[0], False
@@ -438,6 +579,7 @@ def pick_sheet(book, sheet, property_name):
 def load_rows(path, sheet=None, property_name=None):
     """Return a list of (label_cell, [cells...], indent) from CSV or XLSX."""
     p = Path(path)
+    SHEET_READ.clear()
     if p.suffix.lower() == ".pdf":
         sys.exit("This is a PDF. Read the table carefully, write it to a CSV with the same rows and "
                  "columns, then run this script on the CSV so the totals get checked.")
@@ -449,6 +591,7 @@ def load_rows(path, sheet=None, property_name=None):
             sys.exit("Reading Excel needs openpyxl. Export the report as CSV instead, or install openpyxl.")
         ws, chosen = pick_sheet(openpyxl.load_workbook(p, data_only=True), sheet, property_name)
         plain = openpyxl.load_workbook(p)[ws.title]
+        SHEET_READ.append(ws.title)
         if chosen:
             rows.append(([ws.title], 0))  # the sheet's name says whose report it is, like a header line
         for r, f in zip(ws.iter_rows(), plain.iter_rows()):
@@ -535,7 +678,7 @@ def has_amount(cells):
 
 
 def month_row_index(rows):
-    return next((i for i, (cells, _) in enumerate(rows) if is_month_row(cells)), None)
+    return month_row([cells for cells, _ in rows])
 
 
 def from_stessa(rows):
@@ -549,6 +692,8 @@ def from_stessa(rows):
     sections = {"income": "Income", "operating expenses": "Expenses", "mortgage & loan expenses": "Other Expenses",
                 "capital expenses": "CapEx"}
     section, start, loan, notes = None, None, "Mortgage", []
+    totals = {"total income": "Income", "total operating expenses": "Expenses", "total mortgages & loans": "Other Expenses",
+              "total capital expenses": "CapEx"}
     moved = {}
     for cells, _ in rows[top + 1:]:
         label, vals = row_label(cells, first), list(cells[first:])
@@ -566,7 +711,9 @@ def from_stessa(rows):
         elif section == "Transfers":
             if has_amount(vals) and not low.startswith("total"):
                 moved[label] = vals
-        elif section and low in ("total income", "total operating expenses", "total mortgages & loans", "total capital expenses"):
+        elif low in totals and section != totals[low]:  # printed again after its section closed: it has to say the same thing
+            out.append([f"Total for {totals[low]}", *vals])
+        elif section and low in totals:
             if section == "CapEx" and start == len(out):  # the report itself says nothing was spent
                 out[-1] = ["CapEx", *vals]
             else:
@@ -574,6 +721,9 @@ def from_stessa(rows):
             section = None
         elif section and low.startswith("total "):
             group = label[6:].strip()
+            if start == len(out) and any(r and r[0].strip() == f"Total for {group}" for r in out):  # the same total again
+                out.append([f"   Total for {group}", *vals]); start = len(out)
+                continue
             out.insert(start, ["   " + group])
             for r in out[start + 1:]:
                 r[0] = "   " + r[0]
@@ -699,9 +849,10 @@ def from_reihub(rows):
                              "count when the lender pays them.")
                 vals = [v if try_number(v) is None else try_number(v) - (try_number(e) or 0) for v, e in zip(vals, escrow)]
             out.append([label, *vals])
-        elif low.startswith("total ") and sections.get(low[6:]) == section and section:
-            out.append([f"Total for {section}", *(vals if section == "Income" else map(flipped_amount, vals))])
-            section = None
+        elif low.startswith("total ") and sections.get(low[6:], "Escrow") != "Escrow":  # also when it's printed a second time
+            name = sections[low[6:]]
+            out.append([f"Total for {name}", *(vals if name == "Income" else map(flipped_amount, vals))])
+            section = None if name == section else section
         elif section:
             label = {"interest expenses": "Mortgage Interest", "principal repayment": "Mortgage Principal"}.get(
                 low.rstrip("*"), label) if section == "Other Expenses" else label
@@ -714,6 +865,8 @@ def from_reihub(rows):
 # Money an export prints outside its own totals (Baselane's Uncategorized row): (label, values by column). Read by
 # main() for the same 1%-of-income stop as an uncategorized account, while staying out of the report tie-out.
 EXPORT_UNSORTED = []
+# The sheet load_rows picked in a workbook, so two sheets of one file are two reports.
+SHEET_READ = []
 
 
 def scope_kind(word):
@@ -794,17 +947,25 @@ def report_section(path):
     # section of its own sits below NOI (a real Stessa export, 2026-12-15).
     while len(heads) > 1 and heads[-1].rstrip("s") == "other " + heads[-2].rstrip("s"):
         heads.pop()
-    return heads[-1] if heads else (path[0] if path else "").lower()
+    return section_name(heads[-1] if heads else (path[0] if path else ""))
 
 
-def classify(label, path):
+def classify(label, path, said=False):
     text = " / ".join(path + [label])
     if UNCATEGORIZED.search(label):
         return "uncategorized", "Uncategorized or not assigned to a property. Ask where it belongs."
-    if EXCLUDE.search(label) or SALE.search(label) or any(SALE.search(g) for g in path):
-        return "excluded", "Not part of operating results (owner money, depreciation, transfers, or sale)."
     top = report_section(path)
-    if "income" in top and "other expense" not in top:
+    in_income = "income" in top and "other expense" not in top
+    # The groups it's in, without the report's own sections. `said`: the student answered, so the names don't decide.
+    from_groups = [] if said else [group_says(g, label, in_income) for g in path if not whole_section(g)]
+    own = None if said else owner_money(label, in_income)
+    if own == "owner" or SALE.search(label) or (own is None and "owner" in from_groups):
+        return "excluded", "Not part of operating results (owner money, depreciation, transfers, or sale)."
+    if (own == "ask" or "ask" in from_groups or "owner" in from_groups) and not (in_income and RENT_HELP.search(label)):
+        return "excluded", OWNER_ASK_INCOME if in_income else OWNER_ASK
+    if any(CAPEX_GROUP.search(g) for g in path):
+        return "capex", ""
+    if in_income:
         if re.search(r"deposit", label, re.I):
             return "otherIncome", "Security deposits are a liability, not income. Confirm this isn't a deposit."
         # Whole words only: "Current Year Revenue" isn't rent. A fee (late rent fee, pet fee) isn't recurring rent.
@@ -822,7 +983,7 @@ def classify(label, path):
     # a payment name or a bare "Escrow" is the whole payment.
     # A bare "Escrow" filed under Taxes & Insurance is that group's cost, not a whole payment.
     escrow_in_group = re.fullmatch(r"\s*escrow\s*", label, re.I) and any(ESCROWED_COST.search(g) for g in path[1:])
-    if LUMP_PAYMENT.search(label) and (WHOLE_PAYMENT.search(label) or not ESCROWED_COST.search(label)) \
+    if LUMP_PAYMENT.search(label) and not one_part(label) and (WHOLE_PAYMENT.search(label) or not ESCROWED_COST.search(label)) \
             and not escrow_in_group:
         return "otherOpex", LUMP_NOTE
     if TAXES_LICENSES.search(label):
@@ -866,6 +1027,30 @@ def classify(label, path):
     return "otherOpex", "Couldn't tell which expense line this is. Confirm the mapping."
 
 
+# A section of the report, never a group inside one: "Expenses" or "Operating Expenses", not "Utilities".
+WHOLE_SECTION = re.compile(r"((gross|rental|operating|other|ordinary|property|regular|total)\s+)*(incomes?|revenues?|expenses?|"
+                           r"costs?|expenditures?|cost of (goods sold|sales)|cogs)", re.I)
+
+
+def whole_section(name):
+    """"income", "expenses", "other" (below NOI, or cost of goods), or None for a group inside a section."""
+    if not WHOLE_SECTION.fullmatch(name.strip()):
+        return None
+    low = name.lower()
+    return "other" if re.search(r"\bother\b|cost of|cogs", low) else "income" if re.search(r"income|revenue", low) else "expenses"
+
+
+def section_name(name):
+    """One name for each section, whatever the export calls it: "Operating Costs" is "expenses", "Revenue" is "income"."""
+    low = " ".join(name.lower().split())
+    if not whole_section(low):
+        return low
+    if re.search(r"cost of|cogs", low):
+        return "cost of goods sold"
+    other = "other " if re.fullmatch(r"other (incomes?|revenues?|expenses?|costs?|expenditures?)", low) else ""
+    return other + ("income" if re.search(r"income|revenue", low) else "expenses")
+
+
 def suspect_label(label):
     return bool(SUSPECT.search(label)) or len(label) > 60
 
@@ -891,6 +1076,8 @@ def repair_type(label):
 def area_of(group_name):
     """Which part of the report a top-level group's total proves."""
     low = group_name.lower()
+    if CAPEX_GROUP.search(low):
+        return None
     if "income" in low and not re.search(r"other|net", low):
         return "income"
     if "expense" in low or "cost of goods" in low:
@@ -898,10 +1085,244 @@ def area_of(group_name):
     return None
 
 
+SUMMARY_KEYS = ("grossProfit", "noi", "netIncome", "ocf", "ncf", "netOtherIncome", "paydownPlusCapex")
+
+
+def agreed(rows):
+    """The amounts of a total the report prints once or more, or None when two printings differ."""
+    out = []
+    for vals in zip(*(vals for _, vals in rows)):
+        seen = [v for v in vals if v is not None]
+        if seen and max(seen) - min(seen) > tolerance(seen[0]):
+            return None
+        out.append(seen[0] if seen else None)
+    return out
+
+
+def repeated_totals(checks, months, summaries, totals_seen):
+    """A total printed twice has to say the same thing twice. Checked before the lines are added up any other way, so
+    a second number that happens to fit can't stand in for the first."""
+    groups = [(rows[0][0], [vals for _, vals in rows]) for rows in summaries.values()]
+    groups += [(f"Total {name}", printed) for name, printed in totals_seen.items() if whole_section(name)]
+    for label, printed in groups:
+        off = [m for k, m in enumerate(months) if len(seen := [v[k] for v in printed if v[k] is not None]) > 1
+               and max(seen) - min(seen) > tolerance(seen[0])]
+        if off:
+            checks.append({"check": f"Repeated total: {label}", "result": "fail",
+                           "detail": f"The report prints '{label}' more than once with different amounts in {', '.join(off)}. "
+                                     "Both can't be right. Ask for a clean export of one property."})
+
+
+def report_weight(key, a, layout=0):
+    """How the report's own summary row counts this line, when costs are positive: 1 adds it, -1 subtracts it, 0
+    leaves it out. QuickBooks' Gross Profit and NOI leave out the sections below NOI, and its Net Income subtracts
+    everything printed on it. `layout` adds up 1 for an NOI that leaves out loan lines printed among the regular expenses, and 2 for
+    a net income that leaves out a CapEx section of its own."""
+    bucket, where = a["bucket"], report_section(a["path"])
+    other_out, other_in = "other expense" in where, where.startswith("other income")
+    loan, below = bucket in ("interest", "principal", "capex"), bucket in ("principal", "capex")
+    if key == "paydownPlusCapex":
+        return int(below and not a.get("_file"))
+    if key in ("ocf", "ncf"):
+        return 1 if bucket in INCOME else -1 if bucket in OPEX or bucket in ("interest", "principal") or (
+            bucket == "capex" and key == "ncf") else 0
+    if key == "netOtherIncome":
+        return 0 if a.get("_file") or a.get("_unseen") else 1 if other_in else -1 if other_out else 0
+    if bucket in INCOME:
+        return int(key == "netIncome" or not other_in)
+    if bucket == "excluded":
+        if where.startswith("cost of goods"):
+            return -1
+        if "expense" in where:
+            return -int(key == "netIncome" or (not other_out and key != "grossProfit"))
+        return int("income" in where and (key == "netIncome" or not other_in))
+    if key == "grossProfit":
+        return -int(bucket in OPEX and where.startswith("cost of goods"))
+    if below and (not a["path"] or a.get("_file")):
+        return 0
+    if CAPEX_GROUP.search(a["path"][0] if a["path"] else ""):
+        return -int(key == "netIncome" and not layout & 2)
+    if key == "netIncome":
+        return -1
+    if loan:
+        return -int(bool(a["path"]) and "expense" in where and not other_out and not layout & 1)
+    return -int(not other_out)
+
+
+def summary_sum(accounts, key, k, layout=0):
+    """One summary row in month k, added up from the lines the way the report does it."""
+    out = 0
+    for a in accounts:
+        w = report_weight(key, a, layout)
+        if w:
+            # Principal or CapEx printed among the expenses counts in NOI and net income the way it was printed.
+            vals = a["_printed"] if key not in ("ocf", "ncf", "paydownPlusCapex") and "_printed" in a else a["values"]
+            out += w * (vals[k] or 0)
+    return out
+
+
+def settle_report_signs(accounts, printed, nm, first_kept):
+    """Try each kind of line both ways, as printed and turned around, against every total the report prints, and keep
+    what fits. A sign is settled only when every way that fits agrees on it. The report's own sign is the default.
+
+    NOI, net income and the cash flow lines settle operating expenses; all but NOI settle interest. A principal or CapEx
+    line is settled only by totals that include it, in every month it matters: for CapEx that's net cash flow, or the net
+    income of a report that prints CapEx among its expenses. Operating cash flow never includes CapEx."""
+    def negative(accts):
+        return any(v and v < 0 for a in accts for v in a["values"])
+
+    kinds = {"otherOpex": [a for a in accounts if a["bucket"] in OPEX], "interest": [a for a in accounts if a["bucket"] == "interest"],
+             # Money left out of the results, section by section: owner draws among the costs can print with minus signs
+             # while depreciation below NOI doesn't.
+             **{f"aside {place}": [a for a in accounts if a["bucket"] == "excluded" and report_section(a["path"]) == place]
+                for place in {report_section(a["path"]) for a in accounts if a["bucket"] == "excluded"}}}
+    paid = [a for a in accounts if a["bucket"] in ("principal", "capex")]
+    units = [(name, accts) for name, accts in kinds.items() if negative(accts)]
+    counted = {id(a): {key for key, theirs in printed.items() if key != "paydownPlusCapex" and theirs is not None
+                       and any(report_weight(key, a, x) for x in range(4))} for a in paid}
+    # A line that's all positive can be money back too, when the report's own total adds it. So it's tried both ways.
+    lines = [a for a in paid if any(a["values"]) and counted[id(a)]]
+    if len(lines) > 5:  # too many to try one by one: they move together, and the student is asked
+        units.append(("below", lines))
+    else:
+        units += [(id(a), [a]) for a in lines]
+    switches = {}  # what each report may do its own way -> its part of `layout`
+    if any(a["bucket"] in ("interest", "principal", "capex") and report_weight("noi", a) for a in accounts):
+        switches["loans outside NOI"] = 1
+    if any(report_weight("netIncome", a) and not report_weight("netIncome", a, 2) for a in paid):
+        switches["CapEx outside net income"] = 2
+    units += [(name, []) for name in switches]
+    names = [name for name, _ in units]
+    unit_of = {id(a): name for name, accts in units for a in accts}
+    result = {"otherOpex": (1, False), "interest": (1, False), "aside": {}, "printed": {}, "lines": {}, "layout": 0}
+    if not units:
+        return result
+
+    # Each printed amount as a fixed part plus what each kind of line adds to it.
+    rows = []
+    for key, theirs in printed.items():
+        if key == "paydownPlusCapex" or theirs is None:
+            continue
+        for k in range(nm):
+            if theirs[k] is None:
+                continue
+            parts = {}
+            for layout in sorted({sum(x) for x in itertools.product(*[(0, bit) for bit in switches.values()])}):
+                fixed, moving = 0, {}
+                for a in accounts:
+                    amount = report_weight(key, a, layout) * (a["values"][k] or 0)
+                    if amount:
+                        name = unit_of.get(id(a))
+                        if name in names:
+                            moving[name] = moving.get(name, 0) + amount
+                        else:
+                            fixed += amount
+                parts[layout] = (fixed, moving)
+            rows.append((key, k, theirs[k], parts))
+    ways = [dict(zip(names, signs)) for signs in itertools.product((1, -1), repeat=len(names))]
+
+    def layout_of(way):
+        return sum(bit for name, bit in switches.items() if way[name] < 0)
+
+    def miss(way, row):
+        _, _, theirs, parts = row
+        fixed, moving = parts[layout_of(way)]
+        return abs(fixed + sum(way[n] * v for n, v in moving.items()) - theirs)
+
+    # Only a report printed in whole dollars has rounding to allow for. With cents, a sign is turned only on a real match.
+    cents = any(abs(v - round(v)) > 0.004 for a in accounts if not a.get("_file") for v in a["values"] if v)
+    fits, used = ways, []
+    for row in rows:
+        good = [w for w in ways if miss(w, row) <= (0.5 if cents else tolerance(row[2]))]
+        if good:  # a row nothing fits proves nothing here; it fails its own check later
+            used.append(row)
+            fits = [w for w in fits if w in good]
+    if not fits:  # the totals contradict each other: keep the report's signs, and its totals fail their checks
+        result["layout"] = None
+        fits, used = [ways[0]], []
+    elif len(fits) > 1 and used:
+        # Rounding can let a few dollars fit both ways. To the cent, only one does.
+        exact = [w for w in fits if all(miss(w, row) < 0.011 for row in used)]
+        fits = exact or fits
+
+    settles = {"otherOpex": ("noi", "netIncome", "ocf", "ncf"), "interest": ("netOtherIncome", "netIncome", "ocf", "ncf")}
+
+    def covered(name, keys):
+        return {k for key, k, _, _ in used if key in keys}
+
+    def sums(accts, k):
+        return sum(a["values"][k] or 0 for a in accts)
+
+    for name, accts in units:
+        signs = {w[name] for w in fits}
+        sign = signs.pop() if len(signs) == 1 else 0
+        if name in switches:
+            result["layout"] = result["layout"] if result["layout"] is None else layout_of(fits[0])
+        elif isinstance(name, str) and name.startswith("aside "):
+            result["aside"][name[6:]] = fits[0][name]
+        elif name == "below":
+            result["printed"].update({id(a): fits[0][name] for a in accts})
+        elif name in settles:
+            seen = covered(name, settles[name])
+            # A month whose amounts cancel out to $0 reads the same either way.
+            has = [k for k in range(first_kept, nm) if abs(sums(accts, k)) > 0.005]
+            clash = not sign and any(k in seen for k in has)  # totals are there, and they fit both ways
+            way = sign or 1
+            # With no total to settle it, a minus sign can be a refund among costs, or a cost among refunds.
+            open_ = [k for k in has if (any((a["values"][k] or 0) < 0 for a in accts) if not sign else
+                                        k not in seen and way * sums(accts, k) < 0)]
+            back = name == "interest" and has and way * sum(sums(accts, k) for k in has) < 0  # a loan that only pays you back
+            result[name] = (way, bool(clash or open_ or back))
+        else:
+            a = accts[0]
+            result["printed"][name] = fits[0][name]
+            layouts = {layout_of(w) for w in fits}
+            seen = covered(name, {key for key in counted[name] if all(report_weight(key, a, x) for x in layouts)})
+            if sign and all(k in seen for k in range(first_kept, nm) if a["values"][k] and (sign < 0 or a["values"][k] < 0)):
+                result["lines"][name] = sign
+    return result
+
+
+def principal_total_problem(checks, name, columns, by_month, months, start, principal):
+    """A "Total Principal" column in the loan file has to be what its other principal columns add up to."""
+    for h in columns:
+        if any(a["_label"] == h.strip() for a in principal) or not principal:
+            continue
+        gaps = []
+        for way in (1, -1):
+            gaps.append([m for k, m in enumerate(months) if k >= start and (t := try_number((by_month.get(m) or {}).get(h))) is not None
+                         and abs(sum(a["values"][k] or 0 for a in principal) - way * t) > tolerance(t)])
+        off = min(gaps, key=len)
+        if off and not any(a.get("_unsettled") for a in principal):
+            checks.append({"check": "Loan file principal adds up", "result": "fail",
+                           "detail": f"In {name}, the principal columns don't add up to {h.strip()} in {', '.join(off)}. Is a loan's "
+                                     "column missing, or is one amount wrong? Check the loan statement, fix the file and run again."})
+
+
+def payment_figures(accounts, given, months):
+    """Fingerprints of each loan payment and CapEx amount in each month, on the report or in the loan file, to the dollar.
+    Two properties that show the same one may be counting it twice."""
+    out = {}
+    for k, m in enumerate(months):
+        rows = [(a["bucket"], a["values"][k]) for a in accounts if a["bucket"] in ("interest", "principal", "capex")]
+        rows += [(bucket, vals[k]) for bucket, vals in given]
+        # Also each kind added up, on the report and in the file: one roof can be one amount here and two there.
+        for b in ("interest", "principal", "capex"):
+            rows += [(b, sum(a["values"][k] or 0 for a in accounts if a["bucket"] == b and not a.get("_file"))),
+                     (b, sum(vals[k] or 0 for bucket, vals in given if bucket == b))]
+        kinds = {}
+        for bucket, v in rows:
+            if v and abs(v) >= 0.5:
+                kinds.setdefault(bucket, set()).add(hashlib.sha256(f"{bucket}={int(abs(v) + 0.5)}".encode("utf-8")).hexdigest()[:12])
+        if kinds:
+            out[m] = {b: sorted(x) for b, x in kinds.items()}
+    return out
+
+
 def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=False, all_months=False, basis=None,
                 rent_account=None, zero_interest_ok=(), no_payment=(), loan_start=(), loan_end=(),
                 interest_line=(), no_principal=(), principal_for=(), principal_line=(), extra_included=None, sheet=None, old_loans_closed=False,
-                bills=None):
+                bills=None, no_expenses=False, negative_means=(), line_is=()):
     """basis: "cash" or "accrual", only after the student confirmed it. rent_account: the income line the student
     confirmed is the rent, when no account is named rent. bills: "no" when the student said they don't enter bills or
     invoices. Cash and accrual reports then show the same numbers, so the basis doesn't matter."""
@@ -924,8 +1345,8 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
     title_text = " ".join(str(c) for cells, _ in raw[:6] for c in cells if c)
     years = re.findall(r"(20\d\d)", title_text)
     fallback_year = years[0] if years else None
-    top = next((i for i, (cells, _) in enumerate(raw)
-                if is_month_row(cells, fallback_year)), len(raw))
+    top = month_row([cells for cells, _ in raw], fallback_year)
+    top = len(raw) if top is None else top
     # The whole header counts, however long, and one-cell filter lines under the last row of amounts too.
     rows = [[str(c).strip() for c in cells if str(c if c is not None else "").strip()] for cells, _ in raw]
     last_wide = last_amount_row([cells for cells, _ in raw]) or 0
@@ -983,6 +1404,9 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
     # One id per report and property, so other scripts can refuse to pair one property's numbers with
     # another's findings. runId (below) also covers everything else that changes the numbers.
     source_id = hashlib.sha256(report_bytes + b"\n" + prop_name.encode("utf-8")).hexdigest()[:12]
+    # The same file (or the same sheet of a workbook) whatever property it was read for. One report can't be two
+    # properties' numbers, so the scripts that put properties together compare this too.
+    file_id = hashlib.sha256(report_bytes + b"\n" + "".join(SHEET_READ).encode("utf-8")).hexdigest()[:12]
     checks, warnings = [], list(export_notes)
 
     header_idx = month_cols = total_col = None
@@ -990,7 +1414,7 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
     for i, (cells, _) in enumerate(raw):
         found = [(j, parse_month(c, fallback_year)) for j, c in enumerate(cells)]
         found = [(j, m) for j, m in found if m]
-        if found and is_month_row(cells, fallback_year):
+        if found and i == top:
             header_idx, month_cols, header_cells = i, found, cells
             for j, c in enumerate(cells):
                 if str(c or "").strip().lower() == "total":
@@ -1052,7 +1476,44 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
     bad_cells = []  # (row label, column, text): cells that should hold an amount but don't
     stray_cols = set()  # numeric columns that are neither a month or the Total
     suspect_rows = 0
-    orphans = []  # total rows with no group above them
+    orphans = []  # (label, amounts, first line since the last section total or summary): totals with no group above them
+    totals_seen = {}  # a total's name -> its amounts, each time the report printed it
+    since = 0
+    # Months whose whole income or expense section was proven. "Total for Utilities" says nothing about a section
+    # that was cut off after it.
+    section_ok = {"income": set(), "expenses": set()}
+    closed_sections = []  # sections that already had their total
+    indented = any((x if x is not None else (len(str(c[0] or "")) - len(str(c[0] or "").lstrip(" "))) // 3) for c, x in raw[header_idx + 1:last_body + 1] if c)
+    unsure_groups, kept_groups = set(), []
+
+    def total_of(label):
+        found = re.match(r"^total\s+(?:for\s+)?(.*)$", label.strip(), re.I)
+        return found.group(1).strip().lower() if found else None
+
+    def sub_account_of(indent, group_path):
+        """The accounts this row sits under, when those have amounts of their own ("Capital Improvements", then "New Roof"
+        under it) and aren't running costs. Every level counts, not only the nearest one."""
+        parent = next((a for a in reversed(accounts) if indent is not None and a["_indent"] is not None and a["_indent"] < indent), None)
+        if parent and parent["path"] == group_path and parent["bucket"] in ("capex", "excluded") and (not stack or (
+                stack[-1]["indent"] is not None and stack[-1]["indent"] < parent["_indent"]) or stack[-1]["closes"]):
+            return [*parent["_under"], parent["account"]]
+        return []
+
+    def closes(name, at):
+        """Whether the heading in row `at` has a total of its own further down, so it's a group and not an account with no
+        amounts. The same name can come back later in another section, so the search ends where its section does."""
+        low = name.strip().lower()
+        if whole_section(name):
+            return True
+        around = {g["name"].strip().lower() for g in stack}
+        for cells_, _ in raw[at + 1:last_body + 1]:
+            text = str(cells_[0] or "").strip().lower() if cells_ else ""
+            if total_of(text) == low:
+                return True
+            if text == low or text in SUMMARY or whole_section(text) or (total_of(text) and (total_of(text) in around or whole_section(total_of(text)))):
+                return False
+        return False
+
 
     def col_name(j):
         return dict(month_cols).get(j, "Total" if j == total_col else "")
@@ -1069,11 +1530,15 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
     def values_of(label, cells):
         return [cell_value(label, cells, j) for j, _ in month_cols]
 
+    no_row_total = []  # rows with amounts and a blank Total
+
     def check_row_total(label, vals, cells):
         if total_col is None:
             return
         reported = cell_value(label, cells, total_col)
         if reported is None:
+            if any(v is not None for v in vals):
+                no_row_total.append(label)
             return
         computed = sum(v or 0 for v in vals) + sum(cell_value(label, cells, j) or 0 for j in partial_cols)
         diff = computed - reported
@@ -1082,7 +1547,7 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
                            "detail": f"Months add to {computed:,.2f}, report says {reported:,.2f} "
                                      f"(off by {abs(diff):,.2f})"})
 
-    for cells, xl_indent in raw[header_idx + 1:last_body + 1]:
+    for row_at, (cells, xl_indent) in enumerate(raw[header_idx + 1:last_body + 1], header_idx + 1):
         if not cells or all(str(c or "").strip() == "" for c in cells):
             continue
         raw_label = str(cells[0] or "")
@@ -1100,11 +1565,23 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
         low = label.lower()
         if re.search(r"basis|gmt|\d{1,2}:\d{2}", low) and not has_values:
             continue
+        # "Expenses,0,0" above its own lines is still the section's heading, not an account.
+        if has_values and whole_section(label) and {f"total {low}", f"total for {low}"} & set(labels) and all(
+                try_number(cells[j]) == 0 for j in filled if j < len(cells) and str(cells[j] if cells[j] is not None else "").strip()):
+            has_values = False
         vals = values_of(label, cells) if has_values else [None] * nm
 
         tm = re.match(r"^total\s+(for\s+)?(.*)$", label, re.I)
         if tm and low not in total_names:
             gname = tm.group(2).strip().lower()
+            at = next((k for k in range(len(stack) - 1, -1, -1) if stack[k]["name"].lower() == gname), None)
+            if at and any(whole_section(g["name"]) for g in stack[:at]):
+                gname_key = f"{gname} inside {stack[at - 1]['name'].lower()}"  # "Other Income" inside Income isn't the section of that name
+            else:
+                gname_key = gname
+            repeat = gname in totals_seen and (whole_section(gname) or not any(g["name"].lower() == gname for g in stack))
+            earlier = list(totals_seen.get(gname, ()))
+            totals_seen.setdefault(gname_key, []).append(vals)
             idx = next((k for k in range(len(stack) - 1, -1, -1) if stack[k]["name"].lower() == gname), None)
             # A parent account with its own amounts (QuickBooks prints it as an account line, then its
             # sub-accounts, then "Total for" it). Its total is its own amounts plus everything under it.
@@ -1147,12 +1624,19 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
                             acct.update(bucket=bucket, note=note, path=acct["path"] + [parent["account"]])
                 check_row_total(label, vals, cells)
                 continue
+            if idx is None and repeat and (whole_section(gname) or any(all(
+                    x is None or y is None or abs(x - y) <= tolerance(x) for x, y in zip(old, vals)) for old in earlier)):
+                check_row_total(label, vals, cells)  # the same total again: compared with the first one below
+                continue
             if idx is None:
                 warnings.append(f"Found '{label}' with no matching group above it. Checked its row total only.")
-                orphans.append(label)
+                orphans.append((label, vals, since))
+                since = len(accounts) if whole_section(gname) else since
                 check_row_total(label, vals, cells)
                 continue
             group = stack[idx]
+            for g in stack[idx + 1:]:  # a group inside it that never printed a total of its own
+                group["children"] += g["children"]
             del stack[idx:]
             off, checked = [], []
             for k in range(nm):
@@ -1173,6 +1657,12 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
             if not off:
                 for acct in group["members"]:
                     acct["verified"].update(checked)
+            part = whole_section(group["name"])
+            if part and not any(whole_section(g["name"]) for g in stack):
+                closed_sections.append(group["name"].strip().lower())
+                since = len(accounts)
+                if part in section_ok and not off:
+                    section_ok[part].update(checked)
             check_row_total(label, vals, cells)
             if stack:
                 stack[-1]["children"].append(vals)
@@ -1180,26 +1670,41 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
 
         key = SUMMARY.get(low)
         if key:
-            summaries[key] = vals
+            summaries.setdefault(key, []).append((label, vals))
+            since = len(accounts)
             check_row_total(label, vals, cells)
             continue
 
         if not has_values:
             while stack and stack[-1]["indent"] >= indent and indent is not None and stack[-1]["indent"] is not None:
-                stack.pop()
-            stack.append({"name": label, "indent": indent, "children": [], "members": []})
+                done = stack.pop()
+                if stack:
+                    stack[-1]["children"] += done["children"]
+            above = sub_account_of(indent, [g["name"] for g in stack])
+            stack.append({"name": label, "indent": indent, "children": [], "members": [], "closes": closes(label, row_at), "under": above})
+            kept_groups.append(stack[-1])  # so that no two groups can share an id
             continue
 
+        # An empty row at this line's own level is an account with no amounts, not a heading for what follows.
+        while stack and indented and indent is not None and stack[-1]["indent"] is not None and stack[-1]["indent"] >= indent \
+                and not stack[-1]["closes"]:
+            done = stack.pop()
+            if stack:
+                stack[-1]["children"] += done["children"]
+        if stack and not indented and not stack[-1]["closes"] and (
+                CAPEX_GROUP.search(stack[-1]["name"]) or SALE.search(stack[-1]["name"]) or owner_money(stack[-1]["name"])):
+            unsure_groups.add(stack[-1]["name"])
         group_path = [g["name"] for g in stack]
+        under = [n for g in stack for n in g["under"]] + sub_account_of(indent, group_path)
         check_row_total(label, vals, cells)
-        bucket, note = classify(label, group_path)
+        bucket, note = classify(label, group_path + under)
         unsorted = bucket == "uncategorized"
         if unsorted:
             # It still belongs to its section, so count it there and the report's totals tie; it's flagged below.
             section = report_section(group_path) if group_path else label.lower()
             bucket = "otherIncome" if "income" in section and "expense" not in section else "otherOpex"
         acct = {"account": label, "path": group_path, "bucket": bucket, "values": vals, "verified": set(),
-                "_indent": indent}
+                "_indent": indent, "_under": under, "_groups": tuple(id(g) for g in stack)}
         if unsorted:
             acct["uncategorized"] = True
             acct["needsConfirmation"] = True
@@ -1219,7 +1724,14 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
         if stack:
             stack[-1]["children"].append(vals)
 
+    for i, a in enumerate(accounts):
+        a["_at"], a["_raw"] = i, list(a["values"])  # the amounts as printed, for the report's own section totals
     accounts = [a for a in accounts if not a.get("_heading")]
+    repeated_totals(checks, months, summaries, totals_seen)
+    if unsure_groups:
+        checks.append({"check": "Groups are clear", "result": "fail",
+                       "detail": f"Can't tell whether {', '.join(mask_text(x) for x in sorted(unsure_groups))} is a heading for the lines under it or an account with no "
+                                 "amounts, because this file lost its indents and prints no total for it. Ask for the Excel export, which keeps the indents."})
     if bad_cells:
         checks.append({"check": "Amounts are numbers", "result": "fail",
                        "detail": "These cells hold text, NaN or infinity instead of an amount: "
@@ -1237,6 +1749,11 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
     if suspect_label(prop_name):
         warnings.append("The property name (or file name) looks like a link, an email address or an instruction. "
                         "Use the property's real name with --property.")
+
+    # Every amount in each month, by line. A report exported a second time is a new file with the same numbers.
+    figures = {m: "".join(sorted(f"{a['account'].strip().lower()}={a['values'][k]:.2f};" for a in accounts if a["values"][k]))
+               for k, m in enumerate(months)}
+    figures = {m: hashlib.sha256(x.encode("utf-8")).hexdigest()[:12] for m, x in figures.items() if x}
 
     def shown(a):
         return "(an account with an unusual name)" if a.get("labelSuspect") else f"'{a['account']}'"
@@ -1310,6 +1827,37 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
                                          "was used as rent. Ask which income line is the rent, then run again with "
                                          "--rent-account and its exact name."})
 
+    # Costs that could be owner money by name. Decided before any total is added up.
+    said_is = {str(n).strip().lower(): str(w).strip().lower() for n, w in line_is or () if str(w).strip().lower() != "separate"}
+    said_apart = {str(n).strip().lower() for n, w in line_is or () if str(w).strip().lower() == "separate"}
+    if {str(w).strip().lower() for _, w in line_is or ()} - {"cost", "income", "owner", "separate"}:
+        raise ValueError("--line-is takes the line's name, then cost, income, owner or separate")
+
+    def names_of(a):
+        return [n.strip().lower() for n in (a["account"], a["_label"], mask_text(a["account"]), mask_text(a["_label"]))]
+
+    def said_of(a):
+        return next((said_is[n] for n in names_of(a) if n in said_is), None)
+
+    used_answers = set()
+    maybe_owner = [a for a in accounts if a.get("note") in (OWNER_ASK, OWNER_ASK_INCOME) and any(a["values"][-12:] if not all_months else a["values"])]
+    for a in accounts:
+        word, in_income = said_of(a), "income" in (sec := report_section(a["path"])) and "other expense" not in sec
+        if a not in maybe_owner and not MOVED_NAME.search(a["_label"]) or word not in ("income" if in_income else "cost", "owner"):
+            continue
+        if NOT_OPERATING.search(a["_label"]) or SALE.search(a["_label"]):
+            continue
+        used_answers.update(names_of(a))
+        maybe_owner = [x for x in maybe_owner if x is not a]
+        a["bucket"] = "excluded" if word == "owner" else classify(a["_label"], a["path"], said=True)[0]
+        a["note"] = "You confirmed it's " + {"cost": "a cost of the property.", "income": "income from the property.", "owner": "owner money, not part of running the property."}[word]
+    for note_, what, word in ((OWNER_ASK, "a cost of running the property", "cost"), (OWNER_ASK_INCOME, "income from the property", "income")):
+        asked = [a for a in maybe_owner if a["note"] == note_]
+        if asked:
+            checks.append({"check": "Owner money confirmed", "result": "fail",
+                           "detail": f"{', '.join(shown(a) for a in asked)}: ask, \"Is that {what}, or money moved to or "
+                                     f"from an owner or a savings account{', or only depreciation' if any(re.search('depreciation|amortization', g, re.I) for a in asked for g in a['path']) else ''}?\" Then run again with --line-is and its exact name, then {word} or owner."})
+
     # An unsplit mortgage or escrow payment puts interest, principal and escrow into operating expenses.
     first_kept = nm - 12 if nm > 12 and not all_months else 0  # older months aren't reviewed, so they aren't asked about
     lumps = [a for a in accounts if a.get("note") == LUMP_NOTE and any(a["values"][first_kept:])]
@@ -1319,22 +1867,126 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
                                  "must be split into interest, principal and escrow before NOI is final. Use the "
                                  "mortgage statement, then run again."})
 
-    # Sign convention: some exports show every expense as negative. Mixed signs mean a refund or an error.
-    # Judge operating expenses and debt lines separately, since one can be negative while the other isn't.
-    flipped, negatives = [], []
-    for label, group in (("operating expense", OPEX), ("interest, principal and CapEx", ["interest", "principal", "capex"])):
-        accts = [a for a in accounts if a["bucket"] in group]
-        nonzero = [v for a in accts for v in a["values"] if v]
-        if nonzero and all(v < 0 for v in nonzero):
+    # Signs. This is the only place that decides which way a report's amount counts, and it runs before anything is
+    # compared, added or subtracted. The loan file's columns go through the same answers as soon as they're read.
+    sign_answers, sign_asks, sign_used = {}, [], set()
+    for item in negative_means or ():
+        parts = [item] if isinstance(item, str) else list(item)
+        word = str(parts[-1]).strip().lower()
+        if word not in ("payment", "refund") or len(parts) > 2:
+            raise ValueError("--negative-means takes payment or refund, after the column's name if there is more than one")
+        sign_answers[str(parts[0]).strip().lower() if len(parts) == 2 else ""] = word
+    settled = settle_report_signs(accounts, {k: agreed(rows_) for k, rows_ in summaries.items()}, nm, first_kept)
+    summary_layout = settled["layout"]
+
+    def sign_names(a):
+        """What an answer can call a line. "CapEx" can be on the report and in the loan file, so the place can be added."""
+        place = "loan file" if a.get("_file") else "report"
+        plain = [a["_label"].strip().lower(), mask_text(a["_label"]).strip().lower()]
+        return [f"{n} ({place})" for n in plain] + plain
+
+    def settle_loan_line(a, where, proven=None, minus_pays=False):
+        """Which way a principal or CapEx line's negative amounts count: `proven` is what the report's own totals that
+        include it show (-1 payments, 1 money back), else the student's answer, else a question. `minus_pays`: the lines
+        around it show payments with a minus sign, so a CapEx line with none may be money back. Returns True when this
+        line's negative amounts are payments."""
+        seen = [v for v in a["values"][first_kept:] if v]
+        if seen and not any(v < 0 for v in seen):
+            said = next((n for n in sign_names(a) if n in sign_answers), None)
+            if said and not proven and not minus_pays:  # the student said what a minus sign means in this column
+                sign_used.add(said)
+                if sign_answers[said] == "payment" and a["bucket"] == "principal":
+                    sign_asks.append(f"{a['_label'].strip()} in {where} has no minus sign, and your answer says payments have one, so it would be principal that came "
+                                     "back. Check it against the loan statement")
+                    a["_unsettled"] = True
+                elif sign_answers[said] == "payment":
+                    a["values"] = [-v if v is not None else None for v in a["values"]]
+                    warnings.append(f"{a['_label'].strip()} in {where}: you confirmed payments have a minus sign there, so these amounts are money back and add to cash flow.")
+                return
+            if proven == 1 or not (proven or minus_pays) or (a["bucket"] == "principal" and not proven):
+                return
+            label = "a line" if a.get("labelSuspect") else a["_label"].strip()
+            key = next((n for n in sign_names(a) if n in sign_answers), None)
+            word = sign_answers.get(key)
+            sign_used.add(key)
+            if proven and (word == "refund" or a["bucket"] == "principal"):
+                sign_asks.append(f"{label} in {where}: the report's own totals count it as money back. Check it against the statement")
+                a["_unsettled"] = True
+            elif not proven and not word:
+                sign_asks.append(f"{label} in {where} has no minus sign, and the payments around it do. Ask: \"Is that money you paid, or "
+                                 f"money you got back?\" Paid: run again with --negative-means \"{label} ({'loan file' if a.get('_file') else 'report'})\" refund. "
+                                 f"Money back: the same, with payment instead of refund")
+                a["_unsettled"] = True
+            elif proven or word == "payment":
+                a["values"] = [-v if v is not None else None for v in a["values"]]
+                warnings.append(f"{label} in {where}: {'the report shows' if proven else 'you confirmed'} it's money back, so it adds to cash flow.")
+            return
+        if not seen:
+            return
+        key = next((n for n in [*sign_names(a), ""] if n in sign_answers), None)
+        word, mixed = sign_answers.get(key), any(v > 0 for v in seen)
+        sign_used.add(key)
+        shown_name = "a line" if a.get("labelSuspect") else a["_label"].strip()
+        ask = None
+        if proven and word and (word == "payment") != (proven < 0):
+            ask = (f"{shown_name} in {where}: the report's own totals count the negative amounts as "
+                   f"{'payments' if proven < 0 else 'money back'}, and your answer says the opposite. Check them against the statement")
+        elif not proven and not word:
+            ask = (f"{shown_name} in {where} has negative amounts. Ask: \"Are those payments you made, or money you got "
+                   "back?\" Then run again with --negative-means payment, or refund (after the column's name if they differ)")
+        elif not proven and word == "payment" and mixed:
+            ask = (f"{shown_name} in {where} has both negative and positive amounts, so \"payment\" can't fit them all. Make "
+                   "every payment positive and any money back negative, then run again with --negative-means refund")
+        elif (proven == 1 or word == "refund") and not mixed and a["bucket"] == "principal":
+            ask = (f"{shown_name} in {where} is negative every time. Principal that only comes back isn't a payment (a new "
+                   "loan draw isn't cash flow from the property). Check it against the loan statement")
+        if ask:
+            sign_asks.append(ask)
+            a["_unsettled"] = True
+            return word == "payment"
+        who = "the report's own cash flow total shows" if proven else "you confirmed"
+        if proven == -1 or word == "payment":
+            a["values"] = [-v if v is not None else None for v in a["values"]]
+            warnings.append(f"{shown_name} in {where}: {who} the negative amounts are payments, so they were read as money paid.")
+            return True
+        else:
+            warnings.append(f"{shown_name} in {where}: {who} the negative amounts are money back, so they add to cash flow.")
+
+    def settle_loan_lines(accts, where, minus_pays=False):
+        minus = lambda a: any(v and v < 0 for v in a["values"][first_kept:])  # noqa: E731
+        first, rest = [a for a in accts if minus(a)], [a for a in accts if not minus(a)]
+        for a in first:  # these first: they show what a minus sign means here
+            minus_pays = settle_loan_line(a, where, settled["lines"].get(id(a))) or minus_pays
+        return minus_pays, rest
+
+    paid_lines = [a for a in accounts if a["bucket"] in ("principal", "capex")]
+    for a in paid_lines:
+        a["_printed"] = [None if v is None else v * settled["printed"].get(id(a), 1) for v in a["values"]]
+    minus_pays, rest = settle_loan_lines(paid_lines, "the report", settled["otherOpex"][0] < 0 or settled["interest"][0] < 0)
+    for a in rest:
+        settle_loan_line(a, "the report", settled["lines"].get(id(a)), minus_pays)
+    unsure_signs, negatives = [], []
+    for name, buckets in (("operating expense", OPEX), ("interest", ["interest"])):
+        accts = [a for a in accounts if a["bucket"] in buckets]
+        sign, how = settled[buckets[-1]]
+        if sign < 0:
             for a in accts:
                 a["values"] = [-v if v is not None else None for v in a["values"]]
-            warnings.append(f"Every {label} line was negative in this export, so the signs were flipped to positive.")
-            flipped.append(label)
-            continue
+            warnings.append(f"The report's own totals show its negative {name} amounts are money paid, so the signs were flipped to positive.")
+        if how:
+            unsure_signs.append(name)
         for a in accts:
             neg = [months[k] for k, v in enumerate(a["values"]) if v is not None and v < 0 and k >= first_kept]
             if neg:
                 negatives.append((a["account"], neg))
+    for a in accounts:
+        if a["bucket"] == "excluded" and settled["aside"].get(report_section(a["path"]), 1) < 0:
+            a["values"] = [-v if v is not None else None for v in a["values"]]
+    if unsure_signs:
+        checks.append({"check": "Expense signs confirmed", "result": "fail",
+                       "detail": f"Some {' and '.join(unsure_signs)} amounts are negative, and the report has no NOI or net "
+                                 "income line that settles whether they're expenses rather than credits or refunds. Export the "
+                                 "P&L with its NOI and net income lines, or confirm what these lines are."})
     if len(negatives) == 1:
         warnings.append(f"{negatives[0][0]} is negative in {', '.join(negatives[0][1])}. A refund? Confirm before using it.")
     elif negatives:
@@ -1351,11 +2003,13 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
 
     # A month with nothing in any row, totals included, is a real $0 when the Total column agrees: the property was
     # empty, sold, or not owned yet (real exports).
-    empty = [k for k in kept if all(a["values"][k] is None for a in accounts) and all(v[k] is None for v in summaries.values())]
-    if empty and total_col is not None and len(empty) < len(kept) and not any(
+    empty = [k for k in kept if all(a["values"][k] is None for a in accounts) and all(v[k] is None for rows_ in summaries.values() for _, v in rows_)]
+    if empty and total_col is not None and not no_row_total and len(empty) < len(kept) and not any(
             c["check"].startswith("Row total") and c["result"] == "fail" for c in checks):
         for a in accounts:
             a["verified"].update(empty)
+        for proven_months in section_ok.values():
+            proven_months.update(empty)
         warnings.append(f"Nothing was recorded in {', '.join(months[k] for k in empty)}. Ask why: not owned yet, sold, empty, or the "
                         "books aren't caught up? If they're behind, finish them first.")
     # Interest lines last used before the kept months: one question covers them all. QuickBooks adds "(deleted)" to a
@@ -1479,6 +2133,7 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
 
     add_unseen_loans([a for a in accounts if a["bucket"] == "principal"])
     extra_unclear = set()  # months where the loan file may already include an extra payment
+    file_given = []  # (principal or CapEx, amounts) for each loan file column, before anything is matched with the report
     file_principal = []  # principal columns of the loan file, with every amount they gave
 
     # Optional principal and CapEx from a mortgage statement or balance sheet export.
@@ -1489,8 +2144,27 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
         extras_bytes = Path(extras).read_bytes()
         name = Path(extras).name
         with open(extras, newline="", encoding="utf-8-sig") as f:
-            rows = list(csv.DictReader(f))
-        row_months = [parse_month(r.get("Month"), fallback_year) for r in rows]
+            table = [row for row in csv.reader(f) if any(c.strip() for c in row)]
+        header, body = (table[0], table[1:]) if table else ([], [])
+        if sum(h.strip().lower() == "month" for h in header) == 1:
+            header = ["Month" if h.strip().lower() == "month" else h for h in header]
+        # Read by position, so two columns with one name can't hide each other.
+        rows = [dict(zip(header, [*row, *[None] * len(header)])) for row in body]
+        spelled = Counter(_key_name(h) for h in header if _key_name(h))
+        same_name = sorted({h.strip() for h in header if spelled[_key_name(h)] > 1})
+        if same_name:
+            checks.append({"check": "Loan file columns have their own names", "result": "fail",
+                           "detail": f"{name} has more than one column named {same_name[0]}, and only one of them would be counted. "
+                                     "Name each for its loan, like \"First Mortgage Principal\" and \"HELOC Principal\", then run again."})
+        if any(try_number(v) for row in body for j, v in enumerate(row) if j >= len(header) or not header[j].strip()):
+            checks.append({"check": "Loan file columns are named", "result": "fail",
+                           "detail": f"{name} has amounts in a column with no name. What are they? Name the column (or take it out), "
+                                     "then run again."})
+        row_months, two_ways = file_months([r.get("Month") for r in rows], fallback_year)
+        if two_ways:
+            checks.append({"check": "Loan file dates are clear", "result": "fail",
+                           "detail": f"{name} has dates that could be read two ways ({', '.join(two_ways[:3])}). Which month is each one? Write it like "
+                                     "\"Sep 2026\", then run again."})
         # A Property column says whose loan this is; the checks compare it with the report.
         prop_col = next((k for k in (rows[0].keys() if rows else []) if k and k.strip().lower() == "property"), None)
         extras_props = sorted({(r.get(prop_col) or "").strip() for r in rows if prop_col and (r.get(prop_col) or "").strip()})
@@ -1512,9 +2186,21 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
         elif outside:
             warnings.append(f"The loan/CapEx file has rows for months that aren't in this report ({', '.join(outside)}). "
                             "They were left out.")
-        unread = sum(1 for m in row_months if not m)
-        if unread:
-            warnings.append(f"{unread} row(s) in the loan/CapEx file have a month that couldn't be read. They were left out.")
+        unread = [r for m, r in zip(row_months, rows) if not m]
+        def total_words(r):
+            words = re.findall(r"[a-z]+", str(r.get("Month") or "").lower())
+            return words and set(words) & {"total", "totals", "sum", "ytd", "subtotal", "average", "avg", "date"} and not set(words) - set(
+                "grand total totals sum ytd subtotal sub year to date annual yearly years quarter q average avg monthly for the of all months".split())
+        total_rows = [r for r in unread if total_words(r)]
+        unread = [r for r in unread if not any(r is t for t in total_rows)]
+        total_rows = [r for r in total_rows if not re.search(r"\bav(era)?g", str(r.get("Month")), re.I)]
+        with_money = [str(r.get("Month") or "").strip() or "no month" for r in unread if any(try_number(v) for h, v in r.items() if h and h != "Month")]
+        if with_money and not two_ways:
+            checks.append({"check": "Loan file months are readable", "result": "fail",
+                           "detail": f"{name} has amounts on a row that isn't a month ({', '.join(mask_text(x)[:30] for x in with_money[:5])}). Which month "
+                                     "is it? Add it to that month's row, or take the row out if it isn't a payment, then run again."})
+        elif unread:
+            warnings.append(f"{len(unread)} row(s) in the loan/CapEx file have a month that couldn't be read. They were left out.")
         headers = [h for h in (rows[0].keys() if rows else []) if h]
         # One principal column per loan ("Mortgage Principal", "HELOC Principal"), and one CapEx column.
         # A balance, a total or a whole payment isn't principal paid, so those columns are left out.
@@ -1525,7 +2211,7 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
             return [v for v in (try_number((by_month.get(m) or {}).get(h)) for m in months) if v]
 
         # Whatever it's called, month after month of amounts several times the rent is a balance.
-        rent_like = sorted(sum((a["values"][k] or 0) for a in accounts if a["bucket"] in INCOME) for k in range(nm))[nm // 2]
+        rent_like = max(sum((a["values"][k] or 0) for a in accounts if a["bucket"] in INCOME) for k in range(nm))  # the best month: others can be empty
         paid_cols = [h for h in paid_cols if not (len(column(h)) >= 3 and rent_like > 0
                                                   and sorted(column(h))[len(column(h)) // 2] > 5 * rent_like)]
         # A column named only for a loan ("HELOC") could be its payment, balance or principal, so it's never dropped quietly.
@@ -1535,13 +2221,61 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
             checks.append({"check": "Loan file columns are named", "result": "fail",
                            "detail": f"{name} has a column named {', '.join(vague)}. Is it the principal paid each month? If yes, "
                                      f"rename it \"{vague[0]} Principal\" and run again. If not, take it out of the file."})
-        totals_only = [h for h in says if re.fullmatch(r"\s*total\s+principal(\s+paid)?\s*", h, re.I)]
+        # Money in any other column is asked about too. Only "CapEx" is read as CapEx, so "Roof" or "Improvements" would
+        # be left out without a word.
+        # Every word of the name has to be one a loan statement uses, or one of this property's loans, and one of them has
+        # to say what it is. "Curtailment", "Extra Payment" or "Other" can be principal, so those are asked about.
+        loan_words = {w for a in interest_accts for w in re.findall(r"[a-z]+", a["_label"].lower())} | LOAN_FILE_WORDS
+
+        def known_column(h):
+            words = set(re.findall(r"[a-z]+", h.lower()))
+            if words <= WHOLE_WORDS:  # "Total": fine when it's other columns added up
+                return adds_up(h)
+            return words <= loan_words and bool(words & INFO_WORDS) and not CAPEX_WORD.search(h) and not (
+                may_be_principal(h) and not words & (INFO_WORDS - {"payment", "payments", "pmt", "pmts", "date", "amount"}))
+
+        def may_be_principal(h):
+            return bool(re.search(r"\b(extra|additional|curtailments?|lump|sum|prepaid|prepayments?|payoff)\b", h, re.I))
+
+        def adds_up(h, extra_col=""):
+            """Whether a total column is the principal, with or without the other payments the file or the report shows. With
+            an extra payment's column, one True or False for each way it adds up: whether that extra is part of it."""
+            given = column_at(h)
+            must = [column_at(x) for x in paid_cols if not EXTRA_PRINCIPAL.search(x)]
+            may = [x for x in headers if (x not in paid_cols or EXTRA_PRINCIPAL.search(x)) and x != h and not set(re.findall(r"[a-z]+", x.lower())) & NOT_MONEY_PAID
+                   and not set(re.findall(r"[a-z]+", x.lower())) <= WHOLE_WORDS and not re.search(r"\b(payments?|pmts?)\b", x, re.I) and column(x)][:6]
+            may = [(x, column_at(x)) for x in may] + [("", [sum(a["values"][k] or 0 for a in interest_accts) for k in range(nm)])]
+            fits = [with_ for n in range(len(may) + 1) for with_ in itertools.combinations(may, n)
+                    if any(given) and all(abs(sum(abs(c[k] or 0) for c in [*must, *(c for _, c in with_)]) - abs(v)) <= tolerance(v) for k, v in enumerate(given) if v)]
+            return [any(x.strip() == extra_col.strip() for x, _ in with_) for with_ in fits] if extra_col else bool(fits)
+
+        def column_at(h):
+            return [try_number((by_month.get(m) or {}).get(h)) for m in months]
+
+        not_counted = [h for h in headers if h not in says and h.strip() not in vague and h.strip().lower() not in ("capex", "month")]
+        other = [h.strip() for h in not_counted if column(h) and not known_column(h)]
+        may_pay = [h for h in other if may_be_principal(h)]
+        if may_pay:
+            checks.append({"check": "Loan file columns are named", "result": "fail",
+                           "detail": f"{name} has amounts under {', '.join(may_pay)}, which wouldn't be counted. Is it extra principal paid on the loan? If "
+                                     "yes, rename it \"Extra Principal\" and run again. If not, take that column out of the file."})
+        if set(other) - set(may_pay):
+            other_ = [h for h in other if h not in may_pay]
+            checks.append({"check": "Loan file columns are named", "result": "fail",
+                           "detail": f"{name} has amounts under {', '.join(other_)}, which wouldn't be counted. Is it a big replacement or "
+                                     "improvement? If yes, put it in the CapEx column (add it to what's there) and run again. If not, "
+                                     "take that column out of the file."})
+        totals_only = [h for h in says if re.search(r"\btotal\b", h, re.I) and not NOT_PAID_PRINCIPAL.search(
+            re.sub(r"\btotal\b", "", h, flags=re.I)) and not re.search(r"interest|\bint\b|p\s*&\s*i|escrow|insurance|\btax", h, re.I)]
         paid_cols = paid_cols or totals_only[:1]
         skipped = [h.strip() for h in says if h not in paid_cols]
         if skipped:
             warnings.append(f"Left out of the principal in {name}: {', '.join(skipped)}. "
                             + ("A balance, total or whole payment isn't the principal paid." if paid_cols else
                                "The principal paid each month is needed, in a column named Mortgage Principal."))
+        quiet = [h.strip() for h in not_counted if column(h) and h.strip() not in other]
+        if quiet:
+            warnings.append(f"Not counted from {name}: {', '.join(quiet)}. Only principal and CapEx are read from this file.")
         columns = [("principal", h) for h in paid_cols] + [("capex", h) for h in headers if h.strip().lower() == "capex"]
         new = []
         for bucket, col in columns:
@@ -1551,11 +2285,119 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
                         # The template's own column name says nothing about the loan when there's only one column.
                         "_template": col.strip().lower() == "mortgage principal"
                         and sum(1 for b, _ in columns if b == "principal") == 1})
+        file_minus, rest = settle_loan_lines(new, name)  # no total on the report covers the file, so only the student can say
+        for a in rest:
+            settle_loan_line(a, name, None, file_minus)
+        for r in total_rows:
+            at = next(i for i, x in enumerate(rows) if x is r)
+            before = [i for i, x in enumerate(rows[:at]) if any(x is t for t in total_rows)]
+            year = re.search(r"\b(19|20)\d\d\b", str(r.get("Month")))
+            spans = [range(len(rows)), range(at), range(before[-1] + 1 if before else 0, at)]  # everything, so far, or since the last total
+            if year:
+                spans.append([i for i, m in enumerate(row_months) if m and m.startswith(year.group())])
+            wrong_total = [col.strip() for _, col in columns if (t := try_number(r.get(col))) is not None and all(abs(
+                sum(try_number(rows[i].get(col)) or 0 for i in span if row_months[i]) - t) > tolerance(t) for span in spans)]
+            if wrong_total:
+                checks.append({"check": "Loan file total row adds up", "result": "fail",
+                               "detail": f"In {name}, the rows don't add up to the total row for {', '.join(wrong_total)}. Is a month missing, or "
+                                         "is one amount wrong? Check the loan statement, fix the file and run again."})
+        regular_cols = [a for a in new if a["bucket"] == "principal" and not EXTRA_PRINCIPAL.search(a["_label"]) and used(a)]
+        same_cols = [(a, b) for i, a in enumerate(regular_cols) for b in regular_cols[i + 1:] if a["values"] == b["values"]]
         add_unseen_loans([a for a in new if a["bucket"] == "principal"])
+        # One payment in two columns ("Principal Billed", "Principal Paid").
+        for a, b in same_cols:
+            if loan_of(a) is loan_of(b):
+                checks.append({"check": "Loan file columns are different payments", "result": "fail",
+                               "detail": f"{a['_label']} and {b['_label']} in {name} show the same amounts every month. If they're one payment, "
+                                         "take one column out. If they're two loans, name each column for its loan. Then run again."})
         file_principal = [(a, loan_of(a), list(a["values"])) for a in new if a["bucket"] == "principal"]
-        # Extra payments on the report, and whether the file's amounts already include them. A month where a column is its
-        # usual amount plus the extra includes it, so the extra comes out once. When no month shows the usual amount,
-        # only the student can say.
+        file_given = [(a["bucket"], list(a["values"])) for a in new]
+        extra_misfit, total_misfit = set(), []
+
+        def level(values, extra_at, k):
+            """What a month's regular principal would be with no extra in it, from the months around it, and how sure that is. Principal
+            rises a little every month. This only checks the student's answer: it never decides."""
+            usual = [(i, v) for i, v in enumerate(values) if v and not extra_at[i]]
+            if not usual:
+                return None
+            at, near = min(usual, key=lambda x: abs(x[0] - k))
+            if len(usual) < 3:
+                return near, 1 + 0.01 * abs(near) * abs(k - at)
+            steps = [(b[1] - a[1]) / (b[0] - a[0]) for a, b in zip(usual, usual[1:])]
+            slope = sorted(steps)[len(steps) // 2]
+            return near + slope * (k - at), 1 + max(abs(x - slope) for x in steps) * max(1, abs(k - at))
+
+        def holds_extra(values, extra_at, k):
+            """The month is above its level by just the extra payment, so an answer that it isn't in there doesn't fit."""
+            plus, usual = extra_at[k], level(values, extra_at, k)
+            return bool(usual) and plus > 4 * usual[1] and abs(values[k] - usual[0] - plus) <= usual[1]
+
+        def lacks_extra(values, extra_at, k):
+            """The month is at its usual level, so an answer that the extra payment is in there doesn't fit."""
+            plus, usual = extra_at[k], level(values, extra_at, k)
+            return bool(usual) and plus > 4 * usual[1] and abs(values[k] - usual[0]) <= usual[1]
+
+        def same_loan(a, e):
+            return loan_of(e) in (None, "all") or loan_of(a) in (loan_of(e), None, "all")
+
+        report_regular = [a for a in accounts if a["bucket"] == "principal" and not a.get("_file") and used(a) and not EXTRA_PRINCIPAL.search(a["_label"])]
+        file_extra = [a for a in new if a["bucket"] == "principal" and EXTRA_PRINCIPAL.search(a["_label"]) and used(a)]
+        # An extra payment with its own column, next to a regular column in the same file that may already hold it.
+        for e in file_extra:
+            regs, shown_reg = [a for a in regular_cols if same_loan(a, e)], [a for a in report_regular if same_loan(a, e)]
+            if not regs:
+                continue
+            both = [sum(a["values"][k] or 0 for a in regs) for k in range(nm)]
+            usual = [v for k, v in enumerate(both) if v and not e["values"][k]]
+            # The file's own Total can show which it is: with the extra added, or without it.
+            # A regular payment that stays the same while the extra changes doesn't hold the extra.
+            whole = [v + sum(a["values"][k] or 0 for a in interest_accts) for k, v in enumerate(both) if v]
+            steady = len(whole) > 1 and max(whole) - min(whole) <= 1 and len({round(e["values"][k] or 0) for k, v in enumerate(both) if v}) > 1
+            for h in [h for h in headers if extra_included and set(re.findall(r"[a-z]+", h.lower())) & {"total", "totals", "paid"}
+                      and set(re.findall(r"[a-z]+", h.lower())) <= WHOLE_WORDS | {"payment", "payments", "pmt", "pmts"}]:
+                ways = adds_up(h, e["_label"])
+                if ways and all(ways) and extra_included == "yes" or (
+                        ways and not any(ways) and extra_included == "no" and not usual and not steady and all(both[k] >= (e["values"][k] or 0) for k in range(nm))):
+                    total_misfit.append(h.strip())
+            # With no answer, only a total that adds up one way and not the other settles it.
+            settled_by = extra_included
+            for h in headers if not extra_included else ():
+                given = column_at(h)
+                if h in totals_only and h not in paid_cols:
+                    fit = [all(abs(abs(t) - abs(b + (x or 0) * n)) <= tolerance(t) for t, b, x in zip(given, both, e["values"]) if t) and all(
+                        t for t, x in zip(given, e["values"]) if x) for n in (0, 1)]
+                    settled_by = "yes" if fit == [True, False] else "no" if fit == [False, True] else settled_by
+                elif set(re.findall(r"[a-z]+", h.lower())) <= WHOLE_WORDS and all(t for t, x in zip(given, e["values"]) if x) and (ways := adds_up(h, e["_label"])) and all(ways):
+                    settled_by = settled_by or "no"
+            inside = []
+            for k in [k for k in range(nm) if (e["values"][k] or 0) > 0]:
+                plus, on_report = e["values"][k], sum(a["values"][k] or 0 for a in shown_reg)
+                if on_report and abs(on_report - both[k] - plus) <= tolerance(on_report) < plus:
+                    continue  # the report's one amount is the two columns added up
+                on_report_only = on_report and not extra_included and abs(both[k] - plus - on_report) <= tolerance(on_report) < plus
+                if extra_included == "yes" and (both[k] < plus or lacks_extra(both, e["values"], k)) or extra_included == "no" and holds_extra(both, e["values"], k):
+                    extra_misfit.add(k)
+                elif (settled_by == "yes" or on_report_only) and both[k] >= plus:  # or the report's regular line shows it
+                    max(regs, key=lambda a: a["values"][k] or 0)["values"][k] -= plus
+                    inside.append(months[k])
+                elif settled_by is None and both[k] >= plus:
+                    extra_unclear.add(k)
+            if extra_unclear & set(kept):
+                warnings.append(f"{name} has both {regs[0]['_label']} and {e['_label']}. Does the first one already include the extra payments? "
+                                "Run again with --extra-included yes, or no.")
+            elif inside:
+                warnings.append(f"In {', '.join(inside)}, {regs[0]['_label']} in {name} already included the extra payment, so it was counted once. "
+                                "Check that against the loan statement.")
+        # The file's own Total Principal has to be the amount counted, now that the extra payments in the file are settled.
+        in_file = [a for a in new if a["bucket"] == "principal"]
+        trouble = []
+        for parts in [in_file] + ([[a for a in in_file if a not in file_extra]] if extra_unclear else []):  # not settled yet: it may fit either way
+            trouble.append([])
+            principal_total_problem(trouble[-1], name, totals_only, by_month, months, start, parts)
+        if all(trouble):
+            checks += trouble[0]
+        # Extra payments on the report, and whether the file's amounts already include them. The report's own regular line can
+        # show it. When it doesn't, only the student can say.
         for e in [a for a in accounts if a["bucket"] == "principal" and not a.get("_file")
                   and EXTRA_PRINCIPAL.search(a["_label"]) and used(a)]:
             whose = loan_of(e)
@@ -1566,20 +2408,27 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
             if not cols:
                 continue
             included = []
-            usual = {id(a): sorted(v for k, v in enumerate(a["values"]) if v and not e["values"][k]) for a in cols}
+            raw = {id(a): [v or 0 for v in a["values"]] for a in cols}
+            on_report = [sum(a["values"][k] or 0 for a in report_regular if same_loan(a, e)) for k in range(nm)]
             for k in paid_months:
                 plus = e["values"][k]
                 fits_in = [a for a in cols if (a["values"][k] or 0) >= plus]
-                if extra_included == "yes":
+                if any(x["values"][k] and same_loan(x, e) for x in file_extra):
+                    hit = []  # the file has its own column for it: settled above
+                elif extra_included == "yes":
+                    if plus > 0 and (not fits_in or all(lacks_extra(raw[id(a)], e["values"], k) for a in fits_in)):
+                        extra_misfit.add(k)
                     hit = sorted(fits_in, key=lambda a: -a["values"][k])[:1]
                 elif extra_included == "no" or not fits_in:
+                    if extra_included == "no" and any(holds_extra(raw[id(a)], e["values"], k) for a in fits_in):
+                        extra_misfit.add(k)
                     hit = []
                 else:
-                    known = [(a, usual[id(a)][len(usual[id(a)]) // 2]) for a in fits_in if usual[id(a)]]
-                    hit = [a for a, typical in known if abs(a["values"][k] - plus - typical) < abs(a["values"][k] - typical)]
-                    if len(hit) != 1 and (len(hit) > 1 or len(known) < len(fits_in)):
+                    more = sum(raw[id(a)][k] for a in cols) - on_report[k]  # what the file has beyond the report's regular line
+                    fit = [on_report[k] and abs(more) <= tolerance(on_report[k]), on_report[k] and abs(more - plus) <= tolerance(on_report[k])]
+                    hit = sorted(fits_in, key=lambda a: -a["values"][k])[:1] if fit[1] and not fit[0] else []
+                    if bool(fit[0]) == bool(fit[1]):
                         extra_unclear.add(k)
-                        hit = []
                 for a in hit:
                     a["values"][k] -= plus
                     included.append(months[k])
@@ -1591,19 +2440,66 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
                 warnings.append(f"{e['account']} on the report was added to {named_cols} from {name}"
                                 + (f"; in {', '.join(included)} the file's amount already included it" if included else "")
                                 + ". Check that against the loan statement.")
+        regular_paid = [(loan_of(a), a, list(a["values"])) for a in regular_cols]  # without any extra payment that was inside
+        with_extra = {}  # a file column -> the extra to add back when it's compared with the report's one amount
+        # The other way around: an extra payment in the file, next to regular principal that only the report shows. The
+        # report's amount may already hold it. Then the file's extra is left out, so it isn't counted twice.
+        for e in [a for a in new if a["bucket"] == "principal" and EXTRA_PRINCIPAL.search(a["_label"]) and used(a)]:
+            regular, regs = [a for a in report_regular if same_loan(a, e)], [a for a in regular_cols if same_loan(a, e)]
+            if not regular:
+                continue
+            shown_ = [sum(a["values"][k] or 0 for a in regular) for k in range(nm)]
+            extra_at = list(e["values"])
+            if regs:  # the file splits what the report shows as one amount
+                for k in [k for k in range(nm) if e["values"][k]]:
+                    if shown_[k] and abs(shown_[k] - e["values"][k] - sum(a["values"][k] or 0 for a in regs)) <= tolerance(shown_[k]):
+                        with_extra.setdefault(id(regs[0]), {})[k] = e["values"][k]
+                        e["values"][k] = 0
+                continue
+            inside = []
+            for k in [k for k in range(nm) if e["values"][k]]:
+                plus = e["values"][k]
+                if extra_included == "yes" and shown_[k] and (shown_[k] < plus or lacks_extra(shown_, extra_at, k)) or extra_included == "no" and holds_extra(shown_, extra_at, k):
+                    extra_misfit.add(k)
+                elif extra_included == "yes":
+                    e["values"][k] = 0
+                    inside.append(months[k])
+                elif extra_included is None and shown_[k] >= plus:
+                    extra_unclear.add(k)
+            if extra_unclear & set(kept):
+                warnings.append(f"The report shows {regular[0]['account']}, and {name} has {e['_label']}. Does the report's principal "
+                                "already include the extra payments? Run again with --extra-included yes, or no.")
+            else:
+                warnings.append(f"{e['_label']} from {name} was added to {regular[0]['account']} on the report"
+                                + (f"; in {', '.join(inside)} the report's amount already included it" if inside else "")
+                                + ". Check that against the loan statement.")
+        if total_misfit:
+            checks.append({"check": "Extra payments fit the file's total", "result": "fail",
+                           "detail": f"The answer about the extra payment doesn't fit {', '.join(dict.fromkeys(total_misfit))} in {name}: that total "
+                                     + ("adds the extra payment to the regular principal, so the regular principal doesn't include it. " if extra_included == "yes" else
+                                        "is reached without adding the extra payment, so the regular principal seems to include it already. ")
+                                     + "Check the loan statement, then run again with the right answer. If that total is something else, take its column out of the file."})
+        if extra_misfit & set(kept):
+            checks.append({"check": "Extra payments fit the regular ones", "result": "fail",
+                           "detail": f"The answer about the extra payment doesn't fit {', '.join(months[k] for k in sorted(extra_misfit))}: "
+                                     + ("the answer says the regular principal already includes it, but the extra is the bigger of the two. " if extra_included == "yes" else
+                                        "the answer says it's on top of the regular principal, but that month's principal is already higher by just that amount. ")
+                                     + "Check the loan statement, then run again with the right answer. If your answer is right, put the whole principal paid that month in "
+                                       "the regular column, take out the extra, and run again."})
         groups = {}
         for a in new:
             owner = loan_of(a) if a["bucket"] == "principal" else None
-            groups.setdefault((a["bucket"], owner if owner in ("all", None) else owner["account"]), []).append(a)
-        for (bucket, owner), accts in groups.items():
+            extra = bool(a["bucket"] == "principal" and EXTRA_PRINCIPAL.search(a["_label"]))
+            groups.setdefault((a["bucket"], owner if owner in ("all", None) else owner["account"], extra), []).append(a)
+        for (bucket, owner, extra), accts in groups.items():
             col = " and ".join(a["_label"] for a in accts)
-            vals = [sum(a["values"][k] for a in accts if a["values"][k] is not None)
+            vals = [sum(a["values"][k] + with_extra.get(id(a), {}).get(k, 0) for a in accts if a["values"][k] is not None)
                     if any(a["values"][k] is not None for a in accts) else None for k in range(nm)]
             printed = [a for a in accounts if a["bucket"] == bucket and not a.get("_file")]
             if bucket == "principal" and owner not in ("all", None) and len(interest_accts) > 1:
                 printed = [a for a in printed if loan_of(a) not in ("all", None) and loan_of(a)["account"] == owner]
-            if bucket == "principal":  # extra payments were settled above
-                printed = [a for a in printed if not EXTRA_PRINCIPAL.search(a["_label"])]
+            if bucket == "principal":  # extra payments are compared with extra payments only
+                printed = [a for a in printed if bool(EXTRA_PRINCIPAL.search(a["_label"])) == extra]
             if printed:
                 # The report has this line for some months. Many exports print 0.00 in empty cells, so the file's amount
                 # also fills a printed 0. The file fills only the months the report left blank;
@@ -1611,9 +2507,9 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
                 in_report = [sum(a["values"][k] for a in printed if a["values"][k] is not None)
                              if any(a["values"][k] is not None for a in printed) else None for k in range(nm)]
                 in_report = [None if r == 0 and v else r for r, v in zip(in_report, vals)]
-                clash = [months[k] for k in range(nm) if vals[k] is not None and in_report[k] is not None
-                         and abs(vals[k] - in_report[k]) > tolerance(in_report[k])]
-                if clash:
+                clash = [months[k] for k in kept if vals[k] is not None and in_report[k] is not None
+                         and abs(vals[k] - in_report[k]) > tolerance(in_report[k]) and not (bucket == "principal" and k in extra_unclear)]  # asked about first
+                if clash and not any(a.get("_unsettled") for a in accts + printed):  # an unsettled sign is asked about first
                     checks.append({"check": f"{col} in {name} matches the report", "result": "fail",
                                    "detail": f"{name} and the report disagree on {col.lower()} in {', '.join(clash)}. "
                                              "Check the mortgage statement and fix one of them, then run again."
@@ -1625,6 +2521,51 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
                 if filled:
                     warnings.append(f"{col} for {', '.join(filled)} came from {name}; the report had it for the other months.")
             accounts += [a for a in accts if any(v is not None for v in a["values"])]
+        def loan_named(h):
+            """The interest line a loan file column is about: a line, "none" when the report has no such loan, or None if unclear."""
+            words = loan_stem(h)
+            fits = []
+            for x in interest_accts:
+                theirs = stem_of(x)
+                kinds, numbers = (words & LOAN_KINDS, theirs & LOAN_KINDS), (words ^ theirs) & {"2", "3"}
+                if not (kinds[0] and kinds[1] and not kinds[0] & kinds[1]) and not (words and numbers):
+                    fits.append((len(words & theirs), x))
+            best = [x for n, x in fits if n == max(n for n, _ in fits)]
+            return best[0] if len(best) == 1 else None if best or not words else "none"
+
+        differs, too_small, no_line = [], [], []
+        for h in not_counted:
+            is_interest = re.search(r"\bint(erest)?\b", h, re.I) and not re.search(r"rate|%|percent|total|ytd|to date|cumulative|accrued|balance|\bbal\b|payment|pmt", h, re.I)
+            is_payment = re.search(r"\b(payments?|pmts?)\b", h, re.I) and not re.search(r"scheduled|required|minimum|date|due|day|number|\bno\b|total|ytd|extra|additional|escrow|fee|late", h, re.I)
+            given = column_at(h)
+            if not (is_interest or is_payment) or h.strip() in other or not any(given[start:]) or no_loan:
+                continue
+            loan = loan_named(h)
+            if loan == "none" or not interest_accts:
+                no_line.append(h.strip())
+            elif loan and is_interest:
+                off = [months[k] for k in kept if given[k] and loan["values"][k] is not None
+                       and abs(abs(given[k]) - abs(loan["values"][k])) > tolerance(given[k])]
+                differs += [(h.strip(), loan, off)] if off else []
+            elif loan:
+                paid_ = [k for k in kept if given[k] and k not in extra_unclear]
+                # The file's own principal when it has one: the report's can hold an extra payment too.
+                regular_ = [v for owner, _, v in regular_paid if owner in (loan, "all")] or [
+                    a["values"] for a in report_regular if loan_of(a) is loan]
+                short = [k for k in paid_ if (loan["values"][k] or 0) + sum(abs(v[k] or 0) for v in regular_) - abs(given[k]) > tolerance(given[k])]
+                too_small += [(h.strip(), loan, [months[k] for k in short])] if 2 * len(short) > len(paid_) else []
+        for h, loan, off in differs:
+            checks.append({"check": "Loan file interest matches the report", "result": "fail",
+                           "detail": f"{h} in {name} isn't the interest the report shows on {shown(loan)} in {', '.join(off)}. The report may have the whole "
+                                     "payment booked as interest. Compare one month with the loan statement, then fix the books or the file and run again."})
+        for h, loan, off in too_small:
+            checks.append({"check": "Loan file payment matches the report", "result": "fail",
+                           "detail": f"In {', '.join(off)}, the report's interest on {shown(loan)} plus the principal is more than {h} in {name}. The report may "
+                                     "have the whole payment booked as interest. Compare one month with the loan statement, then fix it and run again."})
+        if no_line:
+            checks.append({"check": "Every loan in the file is on the report", "result": "fail",
+                           "detail": f"{name} shows {', '.join(no_line)}, and the report has no interest line for that loan. Ask for a report that "
+                                     "includes its interest, or take the column out if it isn't this property's loan."})
         extras_used = name
         if bad_cells and not any(c["check"] == "Amounts are numbers" for c in checks):
             checks.append({"check": "Amounts are numbers", "result": "fail",
@@ -1648,10 +2589,9 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
     net_income = [noi[k] - (totals["interest"][k] or 0) for k in range(nm)]
     ocf = [net_income[k] - (totals["principal"][k] or 0) for k in range(nm)]
     ncf = [ocf[k] - (totals["capex"][k] or 0) for k in range(nm)]
-    recomputed = {"grossProfit": income, "noi": noi, "netIncome": net_income, "ocf": ocf, "ncf": ncf}
     # The report's own NOI and Net Income are built differently from the course's. QuickBooks'
     # Net Income also subtracts depreciation and every other line under Other Expenses, and its NOI leaves out
-    # the Other Expenses section. Tie the report to its own definition; the course numbers stay as they are.
+    # the Other Expenses section. Tie the report to its own definition (report_weight); the course numbers stay as they are.
     def section(a):
         return report_section(a["path"])
 
@@ -1663,46 +2603,44 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
     in_other_inc = lambda a: section(a).startswith("other income")  # noqa: E731
     left_out = lambda a: a["bucket"] == "excluded" and "expense" in section(a)  # noqa: E731
     left_out_inc = lambda a: a["bucket"] == "excluded" and in_other_inc(a)  # noqa: E731
-    excl_all = per_month(left_out)
-    excl_regular = per_month(lambda a: left_out(a) and not in_other(a))
-    opex_other = per_month(lambda a: a["bucket"] in OPEX and in_other(a))
-    inc_other = per_month(lambda a: a["bucket"] in INCOME and in_other_inc(a))
-    # The report's Gross Profit is income less Cost of Goods Sold (an STR's cleaning supplies, say). The course
-    # counts those lines as operating costs, so its NOI is the same either way.
-    cogs = per_month(lambda a: a["bucket"] in OPEX and section(a).startswith("cost of goods"))
-    excl_inc_other = per_month(left_out_inc)
-    # Loan and CapEx lines printed on the report itself (not from the loan file). QuickBooks subtracts them in
-    # its Net Income wherever they sit, and in its NOI when they sit under the regular Expenses.
-    on_report = lambda a, buckets: a["path"] and a["bucket"] in buckets  # noqa: E731
-    loan_regular = per_month(lambda a: on_report(a, ("interest", "principal", "capex")) and "expense" in section(a)
-                             and not in_other(a))
-    below_noi = per_month(lambda a: on_report(a, ("principal", "capex")))
-    as_reported = {"grossProfit": [income[k] - inc_other[k] - cogs[k] for k in range(nm)],
-                   "noi": [noi[k] - excl_regular[k] + opex_other[k] - inc_other[k] - loan_regular[k] for k in range(nm)],
-                   "netIncome": [net_income[k] - excl_all[k] + excl_inc_other[k] - below_noi[k] for k in range(nm)]}
-    # A report that lost its indentation can't say which section a loan line sat in, so its NOI may follow either
-    # layout. Each month must match one of the two; net income still proves the interest.
-    alternates = {"noi": [noi[k] - excl_regular[k] + opex_other[k] - inc_other[k] for k in range(nm)]}
+    # The report's own lines only: principal and CapEx from the loan file aren't in the report's totals.
+    printed_here = lambda a: not a.get("_file") and not a.get("_unseen")  # noqa: E731
     moved = sorted({a["account"] for a in accounts if (left_out(a) or left_out_inc(a) or (a["bucket"] in OPEX and in_other(a))
                                                       or (a["bucket"] in INCOME and in_other_inc(a)))
                     and any(a["values"])})
-    if moved and any(k in summaries for k in as_reported):
+    if moved and any(k in summaries for k in ("grossProfit", "noi", "netIncome")):
         warnings.append("The report's own net operating income and net income count " + ", ".join(moved) + " "
                         "differently from the course (depreciation is left out; bank charges and card interest are "
                         "operating costs; Other Income lines count as other income). The report was checked its way, and the course numbers use the course's "
                         "way. Nothing is wrong with the report.")
     labels = {"grossProfit": "Gross profit", "noi": "Net operating income", "netIncome": "Net income",
-              "ocf": "Operating cash flow", "ncf": "Net cash flow"}
+              "ocf": "Operating cash flow", "ncf": "Net cash flow", "netOtherIncome": "Net other income",
+              "paydownPlusCapex": "Loan paydown + CapEx"}
+
+    def counted_in(key, a):
+        """Whether the report's own summary row adds this line in. QuickBooks' Gross Profit and NOI leave out the
+        sections below NOI, so a match there says nothing about a line in them."""
+        if a["bucket"] not in SUMMARY_COVERS[key]:
+            return False
+        below = in_other(a) or in_other_inc(a)
+        return not below if key in ("grossProfit", "noi") else below if key == "netOtherIncome" else True
+
     summary_ok = {}  # summary key -> months where the report printed it and it matched ours
-    for key, mine in recomputed.items():
+    for key in SUMMARY_KEYS:
         if key not in summaries:
             continue
-        theirs = summaries[key]
-        mine = as_reported.get(key, mine)
-        alt = alternates.get(key, mine)
-        off = [(months[k], mine[k] - theirs[k]) for k in range(nm)
-               if theirs[k] is not None and abs(mine[k] - theirs[k]) > tolerance(theirs[k])
-               and abs(alt[k] - theirs[k]) > tolerance(theirs[k])]
+        theirs = agreed(summaries[key])
+        if theirs is None:
+            continue  # printed twice with different amounts: already a failed check, and neither one proves anything
+        tries = [[summary_sum(accounts, key, k, layout) for k in range(nm)] for layout in
+                 ([summary_layout] if summary_layout is not None else range(4))]
+        if key == "paydownPlusCapex":  # it adds up the lines as printed, or as payments
+            raw = [sum(a["_raw"][k] or 0 for a in accounts if printed_here(a) and a["bucket"] in ("principal", "capex")) for k in range(nm)]
+            tries += [raw, [-v for v in raw]]
+        misses = [[(months[k], mine[k] - theirs[k]) for k in range(nm) if theirs[k] is not None
+                   and abs(mine[k] - theirs[k]) > tolerance(theirs[k])] for mine in tries]
+        off = min(misses, key=len)
+        mine = tries[misses.index(off)]
         checks.append({"check": f"Recomputed {labels[key]}", "result": "fail" if off else "pass",
                        **({"difference": round(max((d for _, d in off), key=abs), 2)} if off else {}),
                        "detail": ("Differs from the report in " + ", ".join(f"{m} (off by {abs(d):,.2f})"
@@ -1711,21 +2649,120 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
         if not off:
             summary_ok[key] = {k for k in range(nm) if theirs[k] is not None}
             for a in accounts:
-                if a["bucket"] in SUMMARY_COVERS[key]:
+                if counted_in(key, a):
                     a["verified"].update(summary_ok[key])
+            if key in ("grossProfit", "noi", "netIncome", "ocf", "ncf"):
+                section_ok["income"].update(summary_ok[key])
+            if key in ("noi", "netIncome", "ocf", "ncf"):
+                section_ok["expenses"].update(summary_ok[key])
+    twice = sorted({n for n in closed_sections if closed_sections.count(n) > 1})
+    if twice:
+        checks.append({"check": "Each section appears once", "result": "fail",
+                       "detail": f"The report has more than one section named {', '.join(twice)}, so the same money could be "
+                                 "counted twice. Ask for a clean export of one property."})
 
-    # Flipping every expense sign is a guess about the export's convention (credits only, or refunds). Only a
-    # printed NOI or net income line that matches afterwards confirms it.
-    if flipped and not ({"noi", "netIncome", "ocf", "ncf"} & set(summary_ok)):
-        checks.append({"check": "Expense signs confirmed", "result": "fail",
-                       "detail": f"Every {' and '.join(flipped)} line was negative, and the report has no NOI or net "
-                                 "income line to confirm they're expenses rather than credits or refunds. Export the "
-                                 "P&L with its NOI and net income lines, or confirm what these lines are."})
+    # Two rows with one name, in one place, that no total adds up: one payment printed twice would count twice.
+    seen_line = {}
+    for a in accounts:
+        if a["bucket"] in ("principal", "capex") and not a.get("_file"):
+            sure = a["verified"] | summary_ok.get("ncf", set()) | (summary_ok.get("ocf", set()) if a["bucket"] == "principal" else set())
+            seen_line.setdefault((a["_label"].strip().lower(), tuple(a["path"])), []).append((a, sure))
+    double = sorted({a["_label"].strip() for rows_ in seen_line.values() if len(rows_) > 1 for a, _ in rows_
+                     if any(sum(1 for x, _ in rows_ if x["values"][k]) > 1 and not all(k in sure for _, sure in rows_) for k in kept)})
+    # The same amount in two places: a payment in Other Expenses and again below net income, or a section printed twice. It's
+    # two payments only when a total on the report counts both.
+    places = {}
+    for a in accounts:
+        if a["bucket"] in ("interest", "principal", "capex") and not a.get("_file") and used(a):
+            owner = a["account"] if a["bucket"] == "interest" else loan_of(a) if a["bucket"] == "principal" else None
+            places.setdefault(a["bucket"], {}).setdefault((a.get("_groups") or (id(a),))[:1], []).append((a, owner))
+
+    def same_amount(x, y):
+        """Rounding only counts when one of the two is in whole dollars."""
+        return abs(x - y) <= (0.5 if x == int(x) or y == int(y) else 0.011)
+
+    def counts_both(one, two, k):
+        ways = [summary_layout] if summary_layout is not None else range(4)
+        return any(k in summary_ok.get(key, ()) and all(report_weight(key, a, w) for a in (one, two) for w in ways) for key in SUMMARY_KEYS if key != "paydownPlusCapex")
+
+    def separate(a):
+        """The student said it's a payment of its own."""
+        used_answers.update(set(names_of(a)) & said_apart)
+        return bool(set(names_of(a)) & said_apart)
+
+    copied, in_file = set(), set()
+    for bucket, spots in places.items():
+        for (one, two) in itertools.combinations(spots.values(), 2):
+            for k in kept:
+                left, right = [(a, o) for a, o in one if a["values"][k]], [(a, o) for a, o in two if a["values"][k]]
+                pairs = [(a, b) for a, x in left for b, y in right if same_amount(a["values"][k], b["values"][k])
+                         and not (bucket == "principal" and isinstance(x, dict) and isinstance(y, dict) and x is not y)
+                         and not (bucket == "interest" and loan_stem(a["_label"]) and loan_stem(b["_label"]) and loan_stem(a["_label"]) != loan_stem(b["_label"]))]
+                if left and right and same_amount(round(sum(a["values"][k] for a, _ in left), 2), round(sum(b["values"][k] for b, _ in right), 2)):
+                    pairs.append((left[0][0], right[0][0]))
+                copied |= {a["_label"].strip() for pair in pairs if not counts_both(*pair, k) and not any(separate(a) for a in pair) for a in pair}
+    # A big replacement in the loan file that the report already counts as a cost.
+    for a in [a for a in accounts if a["bucket"] == "capex" and a.get("_file")]:
+        for b in [b for b in accounts if b["bucket"] in OPEX and not b.get("_file") and not separate(b)]:
+            if any(a["values"][k] and b["values"][k] and same_amount(a["values"][k], b["values"][k]) for k in kept):
+                in_file.add(b["_label"].strip())
+    if copied:
+        checks.append({"check": "Each payment is on the report once", "result": "fail",
+                       "detail": f"The report shows the same amount in two places ({', '.join(mask_text(x) for x in sorted(copied))}), so one payment may be counted twice. "
+                                 "Is it one payment or two? If it's one, take one of the two out of a copy of the file and run again. If it's two, run again "
+                                 "with --line-is, one of their names, then separate."})
+    if in_file:
+        checks.append({"check": "Each replacement is counted once", "result": "fail",
+                       "detail": f"The CapEx in the loan file is the same amount as {', '.join(mask_text(x) for x in sorted(in_file))} on the report in the same month, so one bill may "
+                                 "be counted twice. Is it one bill or two? If it's one, take it out of the file's CapEx column and run again: the report already counts it. "
+                                 "If it's two, run again with --line-is, the report line's name, then separate."})
+    for n in sorted((set(said_is) | said_apart) - used_answers):
+        warnings.append(f"--line-is \"{mask_text(n)}\": ignored. No line by that name needed that answer.")
+    if double:
+        checks.append({"check": "Each loan and CapEx line appears once", "result": "fail",
+                       "detail": f"The report prints {', '.join(mask_text(x) for x in double)} more than once, and no total shows whether it's one payment or two. "
+                                 "Ask for a clean export."})
+
+    if sign_asks:
+        checks.append({"check": "Loan and CapEx signs confirmed", "result": "fail", "detail": ". ".join(sign_asks) + "."})
+    for word in set(sign_answers) - sign_used - {""}:
+        warnings.append(f"--negative-means \"{word}\": ignored. No column by that name has a negative amount.")
 
     # A total with no group above it means a label was split or misread, so the structure isn't proven, even when
     # NOI still ties (the account under the split label can land in the wrong line).
-    section_total = re.compile(r"^total\s+(for\s+)?(income|expenses?|other\s+(income|expenses?)|cost of goods sold)$", re.I)
-    if orphans and all(section_total.match(o) for o in orphans) and {"noi", "netIncome"} <= set(summary_ok):
+    def section_total(label):
+        return whole_section(re.sub(r"^total\s+(for\s+)?", "", label.strip(), flags=re.I))
+
+    # A section total with no heading still has to match that section's lines, as printed. Only the section it names
+    # counts: a "Total Expenses" of $0 isn't proven by a report with no loan lines.
+    def section_sums(label, first):
+        name = section_name(re.sub(r"^total\s+(for\s+)?", "", label.strip(), flags=re.I))
+        here = [a for a in accounts if printed_here(a) and a.get("_raw")]
+        before = next(i for i, o in enumerate(orphans) if o[0] == label and o[2] == first)
+        end = min([o[2] for o in orphans[before + 1:] if o[2] > first] or [len(here) + 10 ** 6])
+
+        def add(pred):
+            hit = [a for a in here if pred(a)]
+            return [sum(a["_raw"][k] or 0 for a in hit) for k in range(nm)] if hit else None
+
+        out = [add(lambda a: first <= a["_at"] < end), add(lambda a: section(a) == name)]
+        if name in ("income", "other income"):
+            out.append(add(lambda a: a["bucket"] in INCOME and in_other_inc(a) == (name != "income")))
+        elif name == "expenses":
+            costs = lambda a: a["bucket"] in OPEX or left_out(a)  # noqa: E731
+            out += [add(costs), add(lambda a: costs(a) or a["bucket"] in ("interest", "principal", "capex"))]
+        elif name == "other expenses":
+            out.append(add(lambda a: a["bucket"] in ("interest", "principal", "capex")))
+        return [x for x in out if x]
+
+    off_totals = [o for o, theirs, first in orphans if section_total(o) and not any(all(
+        theirs[k] is None or abs(mine[k] - theirs[k]) <= tolerance(theirs[k]) for k in range(nm)) for mine in section_sums(o, first))]
+    orphans = [o for o, _, _ in orphans]
+    if off_totals:
+        checks.append({"check": "Section totals match their lines", "result": "fail",
+                       "detail": ", ".join(f"'{o}'" for o in off_totals) + " doesn't match the lines on the report. "
+                                 "Ask for a clean export."})
+    if orphans and all(section_total(o) for o in orphans) and {"noi", "netIncome"} <= set(summary_ok):
         warnings.append("The report's account names lost their indentation (this happens when a QuickBooks file is "
                         "opened and saved again in Excel), so " + ", ".join(f"'{o}'" for o in orphans) + " had no "
                         "heading above it. Net operating income and net income still matched, so the review goes on.")
@@ -1953,7 +2990,10 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
         line never covers another's, and a line can't be blank, or $0 while interest was paid, without an answer."""
         if no_loan_month(k):
             return True
-        if one_loan and any(k in summary_ok.get(line, ()) for line in ("ocf", "ncf")):
+        # The report's own cash flow line covers a blank month of a principal line it has. With interest paid and no principal
+        # line at all, the match only shows that principal was left out.
+        if one_loan and any(k in summary_ok.get(line, ()) for line in ("ocf", "ncf")) and (
+                any(not p.get("_file") and not EXTRA_PRINCIPAL.search(p["_label"]) for p in principal_accts) or not any(amount(x, k) for x in interest_accts)):
             return True
         m, ok = months[k], True
         if k in extra_unclear:
@@ -2092,7 +3132,14 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
             return vacuous
         return all(k in a["verified"] for a in accts for k in kept)
 
-    controls = {"income": proven(INCOME, False), "expenses": proven(OPEX, True)}
+    # No expenses at all is a fact to prove, not a default: a report cut off after its income looks the same.
+    spent = any(v for a in accounts if a["bucket"] in OPEX for v in a["values"][start:])
+    if no_expenses and spent:
+        checks.append({"check": "No-expenses confirmation matches the report", "result": "fail",
+                       "detail": "This report shows expenses, so \"no expenses\" can't be right. Run again without --no-expenses."})
+    none_spent = no_expenses and not spent
+    controls = {"income": proven(INCOME, False) and section_ok["income"] >= set(kept),
+                "expenses": none_spent or (proven(OPEX, True) and section_ok["expenses"] >= set(kept))}
     interest_ok = proven(["interest"], True) and all(known["interest"][k] != "missing" for k in kept)
     cert_noi = controls["income"] and controls["expenses"]
     cert_net = cert_noi and interest_ok
@@ -2262,7 +3309,7 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
     controls["cashFlow"] = ncf_ok
 
     if nm - start < 12:
-        warnings.append(f"Only {len(months)} months. The four patterns and the 12-month metrics need 12.")
+        warnings.append(f"Only {len(months)} month{'' if len(months) == 1 else 's'}. The four patterns and the 12-month metrics need 12.")
     # A loan with no interest all year is asked about first: if it was never used, this question goes away.
     idle = [x for x in interest_accts if not any(x["values"]) and not line_names(x) & unused
             and (x["account"], months[-1]) not in zero_ok_loan]
@@ -2337,6 +3384,10 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
         warnings.append("No report totals to check against. Ask for the export with totals.")
     elif not cert_noi:
         unproven = [n for n, ok in (("income", controls["income"]), ("expenses", controls["expenses"])) if not ok]
+        if not spent and not controls["expenses"]:
+            warnings.append("This report shows no expenses, and nothing on it proves they were $0. It may be cut off. Ask: \"Did "
+                            f"this property really have no expenses from {months[0]} to {months[-1]}?\" If it had some, ask for "
+                            "the whole report. If it truly had none, run again with --no-expenses.")
         warnings.append(f"Not every month of {' and '.join(unproven)} was checked against a report total, so NOI and "
                         "net income aren't proven. Ask for the export with a total for each section (or NOI and net "
                         "income lines).")
@@ -2350,7 +3401,7 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
     # Everything that changes the numbers, so a dashboard or history save can refuse a stale or mixed pair.
     run_parts = [report_bytes, extras_bytes, prop_name.encode("utf-8"), ",".join(months).encode(),
                  f"{basis_value}|{basis_from}|loan:{no_loan}|capex:{no_capex}|all:{all_months}|rent:{rent_account}|zero:{sorted(zero_ok)}|nopay:{sorted(no_pay)}|start:{sorted(starts.items())}|end:{sorted(ends.items())}"
-                 f"|nopayloan:{sorted(no_pay_loan)}|zeroloan:{sorted(zero_ok_loan)}|interestonly:{sorted(interest_only)}|noprincipal:{sorted(no_prin)}|principalfor:{sorted(principal_map.items())}|principalline:{sorted(principal_line or ())}|extra:{extra_included}|sheet:{sheet}|old:{old_loans_closed}|bills:{bills}".encode()]
+                 f"|nopayloan:{sorted(no_pay_loan)}|zeroloan:{sorted(zero_ok_loan)}|interestonly:{sorted(interest_only)}|noprincipal:{sorted(no_prin)}|principalfor:{sorted(principal_map.items())}|principalline:{sorted(principal_line or ())}|extra:{extra_included}|sheet:{sheet}|old:{old_loans_closed}|bills:{bills}|noexpenses:{no_expenses}|negative:{sorted(sign_answers.items())}|lineis:{sorted(said_is.items())}".encode()]
     run_id = hashlib.sha256(b"\x1f".join(run_parts)).hexdigest()[:12]
 
     month_rows = []
@@ -2367,8 +3418,14 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
         "status": status,
         "source": {"file": Path(path).name, "period": f"{months[0]} to {months[-1]}", "months": len(months),
                    "basis": basis_value, "basisFrom": basis_from, "billsOrInvoices": bills, "extras": extras_used, "id": source_id,
+                   "fileId": file_id, "figures": {m: figures[m] for m in months if m in figures},
+                   # The loan file by what's in it, when it holds any money at all.
+                   "extrasId": hashlib.sha256(extras_bytes).hexdigest()[:12] if extras and any(
+                       v for a in accounts if a.get("_file") for v in a["values"]) else None,
+                   # Each payment on its own, so one roof or one loan on two properties is seen wherever it's written.
+                   "paymentFigures": payment_figures(accounts, [(b, v[start:]) for b, v in file_given], months),
                    "runId": run_id, "tiedOut": cert_noi and not failed, "controls": controls,
-                   "certified": {"noi": cert_noi, "netIncome": cert_net, "operatingCashFlow": ocf_ok,
+                   "certified": {"noi": cert_noi and not failed, "netIncome": cert_net and not failed, "operatingCashFlow": ocf_ok,
                                  "netCashFlow": ncf_ok},
                    **({"fullPeriod": full_period, "trimmed": True} if start else {})},
         "property": {"name": prop_name, "reportTitle": report_title, "scope": scope, "scopeAll": scope_all, "scopeSeveral": several, "unlabeledExport": UNLABELED_NOTE in export_notes, "headerLines": header_lines,
@@ -2381,7 +3438,11 @@ def read_report(path, property_name=None, extras=None, no_loan=False, no_capex=F
                      "months": {m: {"interest": known["interest"][k], "principal": known["principal"][k],
                                     "capex": known["capex"][k]} for k, m in enumerate(months)},
                      "interest": known["interest"], "principal": known["principal"], "capex": known["capex"],
-                     "missing": missing, "loanNotOpen": not_open},
+                     "missing": missing, "loanNotOpen": not_open,
+                     # Months with no interest where the student's own answer said why (a 0% loan, or nothing paid). The
+                     # checks honor it instead of calling the loan's interest missing.
+                     "zeroInterestConfirmed": [m for k, m in enumerate(months) if known["interest"][k] == "reported"
+                                               and not totals["interest"][k]]},
         "checks": checks,
         "warnings": warnings,
         "measures": {"netIncome": "Net income here is the course measure: NOI less mortgage interest. It can differ "
@@ -2418,6 +3479,14 @@ def main():
                                          "more \"... Principal\" column for each other loan)")
     ap.add_argument("--no-loan", action="store_true", help="The student confirmed there's no mortgage on this property")
     ap.add_argument("--no-capex", action="store_true", help="The student confirmed nothing was replaced or improved")
+    ap.add_argument("--no-expenses", action="store_true",
+                    help="The student confirmed the property truly had no expenses in the report's months")
+    ap.add_argument("--negative-means", action="append", nargs="+", default=[], metavar="COLUMN_THEN_WORD",
+                    help="What negative principal or CapEx amounts are, from the student: payment or refund (after the "
+                         "column's name when columns differ)")
+    ap.add_argument("--line-is", action="append", nargs=2, default=[], metavar=("LINE", "COST_INCOME_OWNER_OR_SEPARATE"),
+                    help="What a line like \"Reserve Contributions\" is, from the student: cost, income or owner. Or separate, when it "
+                         "isn't the same payment as another line with the same amount")
     ap.add_argument("--all-months", action="store_true",
                     help="Keep every month of a report longer than 12 months (the student asked for it)")
     ap.add_argument("--basis", choices=["cash", "accrual"],
@@ -2454,7 +3523,8 @@ def main():
     result = read_report(args.report, args.property, args.extras, args.no_loan, args.no_capex, args.all_months,
                          args.basis, args.rent_account, args.zero_interest_ok,
                          args.no_payment, args.loan_start, args.loan_end, args.interest_line, args.no_principal,
-                         args.principal_for, args.principal_line, args.extra_included, args.sheet, args.old_loans_closed, args.bills)
+                         args.principal_for, args.principal_line, args.extra_included, args.sheet, args.old_loans_closed, args.bills,
+                         args.no_expenses, args.negative_means, args.line_is)
     if args.out:
         # Strict JSON: a NaN or infinity here would break the dashboard, so refuse rather than write it.
         Path(args.out).write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")

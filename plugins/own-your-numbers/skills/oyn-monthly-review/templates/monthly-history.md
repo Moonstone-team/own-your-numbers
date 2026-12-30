@@ -4,7 +4,7 @@ One of your three history files. The companion adds one entry after each approve
 
 ## Key numbers by month
 
-One row per property per month. Amounts are for the month, to the cent. Source is the report the numbers came from. Briefing is the link to (or file name of) the approved Monthly Briefing. Check code lets the companion tell a repeat save from a change; leave it alone. Notes records any correction and what the numbers were before.
+One row per property per month. Amounts are for the month, to the cent. Source is the report the numbers came from. Briefing is the link to (or file name of) the approved Monthly Briefing. Check code lets the companion tell a repeat save from a change; leave it alone. Notes records any correction and what the numbers were before. A month whose Notes start with "Not final" is still missing numbers: they say "Needs input" until you have them.
 
 | Month | Property | Income | Operating expenses | NOI | Net income | Operating cash flow | CapEx | Net cash flow | Source | Approved | Briefing | Check code | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|

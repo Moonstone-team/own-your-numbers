@@ -4,26 +4,32 @@
 Usage:
   python update_history.py --pair NAME-read.json NAME-findings.json [--pair ...] \
       --history monthly-history.md --log decision-watch-log.md [--month YYYY-MM] \
-      [--briefing LINK_OR_PATH] [--revise] [--resolve W3 ...] [--write]
+      [--briefing LINK_OR_PATH] [--revise] [--not-final] [--resolve W3 ...] [--write]
 
-Without --write it only prints what it would change, so the student can approve it first.
+Without --write it only prints what it would change, down to the exact lines, so the student can approve it first.
+It creates and changes no file until --write.
 Every pair is checked before anything is written; if one fails, nothing is saved.
   - Running the same month again with the same numbers and findings changes nothing.
   - The same month with different numbers or findings stops, unless --revise is given (it replaces
     that month's row and notes what it was before).
   - A month older than the newest month already saved for that property only adds its history row;
     the watch log is left alone.
+  - A month missing its interest, principal or CapEx stops, unless --not-final is given: what's known is saved,
+    the rest says "Needs input", and Notes starts with "Not final". Saving it again with the missing numbers
+    finishes the row. Numbers in doubt (totals that don't tie out) are never saved this way.
   - An open item that doesn't show up this month is marked "not seen this month, confirm". It moves to
     Resolved only when the student confirms it with --resolve W#.
+  - A resolved item comes back only when the report shows it in a later month than it had before.
   - --resolve W# on its own (no --pair) just moves confirmed items to Resolved.
 """
 import argparse
 import datetime
+import difflib
 import hashlib
+import importlib.util
 import json
 import os
 import re
-import secrets
 import sys
 from pathlib import Path
 
@@ -31,8 +37,8 @@ OPEX = ["repairs", "mgmt", "utilities", "taxes", "insurance", "hoa", "otherOpex"
 HIST_COLS = ["Month", "Property", "Income", "Operating expenses", "NOI", "Net income", "Operating cash flow",
              "CapEx", "Net cash flow", "Source", "Approved", "Briefing", "Check code", "Notes"]
 OPEN_COLS = ["ID", "First seen", "Last seen", "Property", "Item", "Pattern", "Months running", "Status",
-             "Next step", "Owner", "Due", "Notes"]
-RES_COLS = ["ID", "Resolved on", "Property", "Item", "How it was resolved"]
+             "Next step", "Owner", "Due", "Notes", "Months it happened"]
+RES_COLS = ["ID", "Resolved on", "Property", "Item", "How it was resolved", "Pattern", "Months it happened"]
 NUM_COLS = [("income", "Income"), ("opex", "Operating expenses"), ("noi", "NOI"), ("ni", "Net income"),
             ("ocf", "Operating cash flow"), ("capex", "CapEx"), ("ncf", "Net cash flow")]
 NOT_SEEN = "not seen this month, confirm"
@@ -42,7 +48,18 @@ AUTO_STATUS = ("", STILL, PAST, NOT_SEEN)
 NOT_SEEN_NOTE = "Not seen this month, confirm"
 BLOCKED_STATUS = ("Unverified", "Needs Review", "Waiting for Data")
 MONTH_RE = re.compile(r"\d{4}-\d{2}$")
+NEEDS = "Needs input"
+NOT_FINAL = "Not final"
+# What can't be known without each part.
+NEEDS_PART = {"interest": ("ni", "ocf", "ncf"), "principal": ("ocf", "ncf"), "capex": ("capex", "ncf")}
+PART_NAMES = {"interest": "mortgage interest", "principal": "mortgage principal", "capex": "CapEx"}
 ID_RE = re.compile(r"W(\d+)$")
+
+
+# One rule for "is this the same report?", kept in the script that adds properties together.
+_spec = importlib.util.spec_from_file_location("combine_properties", Path(__file__).resolve().parent / "combine_properties.py")
+combine = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(combine)
 
 
 class Stop(Exception):
@@ -134,6 +151,36 @@ def cash_ok(read, found):
                 and fcf.get("netIncomeVerified") and not found.get("blocked"))
 
 
+def can_save_not_final(read, found):
+    """Only what's missing keeps this review from being final. The checks decide that (cashFlow.soFar): it's never
+    there when a total didn't tie out or wasn't checked, the profile disagrees, or an amount is in doubt."""
+    statuses = {read.get("status"), found.get("readerStatus")} - {None}
+    return bool((found.get("cashFlow") or {}).get("soFar") and not found.get("blocked")
+                and not cash_ok(read, found) and statuses <= {"Ready", "Waiting for Data"}
+                and not any(c.get("result") == "fail" for c in read.get("checks") or []))
+
+
+def not_final_month(read, found, month, n):
+    """This month's numbers with the unknown ones blanked out, and the note that says what's missing."""
+    cover = ((read.get("cashFlow") or {}).get("months") or {}).get(month) or {}
+    gaps = [p for p in NEEDS_PART if cover.get(p, "missing") == "missing"]
+    basis = found["cashFlow"]["soFar"].get("basis")
+    unknown = {k for p in gaps for k in NEEDS_PART[p]} | ({"ocf", "ncf"} if basis else set())
+    why = ([f"missing {', '.join(PART_NAMES[p] for p in gaps)}"] if gaps else []) \
+        + (["Cash or Accrual question not answered"] if basis else [])
+    note = f"{NOT_FINAL}: " + (", ".join(why) or "the review is missing numbers in other months") \
+        + f". Cash flow without them: {money(n['ncf'])}"
+    return {k: None if k in unknown else v for k, v in n.items()}, note
+
+
+def drop_not_final(notes):
+    return "; ".join(x for x in notes.split("; ") if x and not x.startswith(NOT_FINAL + ":"))
+
+
+def show(v):
+    return NEEDS if v is None else money(v)
+
+
 def period_bounds(found):
     m = re.match(r"(\d{4}-\d{2}) to (\d{4}-\d{2})", str(found.get("period") or (found.get("source") or {}).get("period") or ""))
     return m.groups() if m else None
@@ -160,15 +207,58 @@ def finding_keys(found):
     return sorted((f["pattern"], f["line"], bool(f.get("stillHappening", True))) for f in found.get("findings", []))
 
 
-def check_code(numbers, found):
+def check_code(numbers, found, not_final=False):
     # A short fingerprint of the month's numbers (in cents) and findings, so a replay can be told from a change.
-    blob = json.dumps({"n": {k: round(v * 100) for k, v in numbers.items()}, "f": finding_keys(found)}, sort_keys=True)
+    blob = json.dumps({"n": {k: None if v is None else round(v * 100) for k, v in numbers.items()},
+                       "f": finding_keys(found), **({"notFinal": True} if not_final else {})}, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()[:10]
 
 
-def source_of(read):
+def source_of(read, month):
+    """The review's ID, plus the report's own and this month's amounts, so a later save can tell that another property was
+    already saved from the same report."""
     src = read.get("source") or {}
-    return src.get("id") or src.get("file") or ""
+    numbers = (src.get("figures") or {}).get(month)
+    return " ".join([src.get("id") or src.get("file") or ""] + ([f"report {src['fileId']}"] if src.get("fileId") else [])
+                    + ([f"numbers {numbers}"] if numbers else []))
+
+
+def saved_from_same(rows, read, keys, month, okay):
+    """Another property's saved row that came from this report, or that has this month's same amounts."""
+    src = read.get("source") or {}
+    numbers = (src.get("figures") or {}).get(month)
+    okay = [{norm(n) for n in names} for names in okay or ()]
+    for r in rows:
+        if norm(r["Property"]) in keys:
+            continue
+        if src.get("fileId") and f"report {src['fileId']}" in r["Source"]:
+            return r, "file"
+        if numbers and r["Month"] == month and f"numbers {numbers}" in r["Source"] \
+                and not any(norm(r["Property"]) in s and s & keys for s in okay):
+            return r, "numbers"
+    return None, ""
+
+
+def happened(f, month):
+    """The months a finding points at. That's what tells an old event still inside the 12-month window from a new one."""
+    ms = (f.get("cells") or {}).get("months") or f.get("months") or []
+    ms = {m for m in ms if MONTH_RE.match(str(m))}
+    return ms or ({month} if f.get("stillHappening", True) else set())
+
+
+def months_in(text):
+    return set(re.findall(r"\d{4}-\d{2}(?!-)", text or ""))
+
+
+def already_settled(row, f, month):
+    """Whether this finding only repeats what a resolved item covered. A later month is a new event. Items resolved
+    before the months were kept are judged by the day they were resolved."""
+    now, before = happened(f, month), months_in(row["Months it happened"])
+    if before:
+        return not now or max(now) <= max(before)
+    if f.get("stillHappening", True):
+        return False
+    return not now or max(now) < row["Resolved on"][:7]
 
 
 # ---------- Markdown tables ----------
@@ -334,6 +424,7 @@ PIECE_SEP = re.compile(r",?\s+[|;~+\-‒–—−]*\s*|\s*[|;~+]+\s*")
 
 
 KEEP_KEYS = {"id", "labelKeys", "runId", "checksId", "sourceId", "setId", "findingId", "finding", "to", "cc", "email", "name",
+             "fileId", "figures", "paymentFigures", "extrasId",
              "profileProperty",
              # Ids and hashes only. File names, titles and scope lines are shown to the student, so they're masked like
              # any label; the scripts compare them masked on both sides.
@@ -444,13 +535,13 @@ def plan(args, today):
         raise Stop(f"Nothing saved. --month must look like 2026-01, not {args.month}.")
     resolve_ids = [x.strip().upper() for v in (args.resolve or []) for x in v.split(",") if x.strip()]
     # The files must be one set. Mixing a Save 2 log with a Save 1 history would merge two points in time.
-    numbers = (save_number(Path(args.history).read_text(encoding="utf-8")) if args.history else None, save_number(Path(args.log).read_text(encoding="utf-8")))
+    numbers = (save_number(args.texts[args.history]) if args.history else None, save_number(args.texts[args.log]))
     if args.history and numbers[0] != numbers[1]:
         raise Stop(f"Nothing saved. These files come from different saves (Monthly History is Save {numbers[0]}, the "
                    f"Decision & Watch Log is Save {numbers[1]}). Use the newest set where all three files have the same "
                    "save number, then run again.")
     # Two chats that both started from Save 1 each make a Save 2. The set ID tells them apart.
-    ids = (set_id(Path(args.history).read_text(encoding="utf-8")), set_id(Path(args.log).read_text(encoding="utf-8")))
+    ids = (set_id(args.texts[args.history]), set_id(args.texts[args.log]))
     if ids[0] != ids[1]:
         raise Stop(f"Nothing saved. These files have the same save number but come from different saves (set "
                    f"{ids[0] or 'none'} and set {ids[1] or 'none'}): probably two chats saved from the same set. "
@@ -506,14 +597,24 @@ def plan(args, today):
                 blocked.append(f"{read['property']['name']} is listed more than once (or is the same profile property "
                                "as another pair). Give each property once per save.")
             seen_keys[k] = read
+    twice = combine.same_report_problem([([read["property"]["name"], stored_name(read, found)], read.get("source") or {})
+                                         for read, found in pairs], getattr(args, "same_numbers_ok", None))
+    if twice:
+        blocked.append(twice)
     for read, found in pairs:
         name = read["property"]["name"]
         if "checksId" not in found:
             blocked.append(f"{name}: the findings were made by an older version of the checks. Re-run the checks on "
                            "this reader output, then save.")
             continue
-        if read.get("status") in BLOCKED_STATUS:
-            blocked.append(f"{name}: the report reader marked this review {read['status']}. Fix that before saving.")
+        partial = can_save_not_final(read, found)
+        not_final = partial and getattr(args, "not_final", False)
+        offer = (" Or, on the student's yes, save it as not final with --not-final and add the missing numbers later."
+                 if partial else "")
+        if not_final:
+            pass  # only what's missing is missing: saved below with "Needs input" and a Not final note
+        elif read.get("status") in BLOCKED_STATUS:
+            blocked.append(f"{name}: the report reader marked this review {read['status']}. Fix that before saving.{offer}")
         elif found.get("readerStatus") in BLOCKED_STATUS:
             blocked.append(f"{name}: the findings were made from a review marked {found['readerStatus']}, so they "
                            "can't be saved as a complete month. Fix that and re-run the checks.")
@@ -533,6 +634,8 @@ def plan(args, today):
             continue
         # Cash flow eligibility is the reader's call (basis, totals tied out, principal and CapEx present). History
         # never re-does that arithmetic, so an accrual or unverified report can't put cash flow in the record.
+        if not_final:
+            continue
         basis = (read.get("source") or {}).get("basis")
         if basis not in (None, "cash") and (read.get("source") or {}).get("billsOrInvoices") != "no":
             blocked.append(f"{name}: this is a {basis}-basis report, and history saves cash flow. Ask whether the student "
@@ -558,7 +661,7 @@ def plan(args, today):
         raise Stop("Nothing saved. Fix these first:\n  " + "\n  ".join(blocked))
 
     changes = []
-    log_text, open_rows, res_rows, blank = load_log(Path(args.log).read_text(encoding="utf-8"))
+    log_text, open_rows, res_rows, blank = load_log(args.texts[args.log])
     if blank:
         changes.append(f"Watch log: {blank} empty row(s) removed.")
 
@@ -568,7 +671,7 @@ def plan(args, today):
     if pairs:
         if not args.history:
             raise Stop("Nothing saved. --history is needed when saving a month.")
-        hist_text = Path(args.history).read_text(encoding="utf-8")
+        hist_text = args.texts[args.history]
         hist_rows, hblank = load_history(hist_text)
         if hblank:
             changes.append(f"History: {hblank} empty row(s) removed.")
@@ -577,10 +680,22 @@ def plan(args, today):
         old_table = render(HIST_COLS, hist_rows)
         for read, found in pairs:
             prop = stored_name(read, found)
-            n = month_numbers(read, month)
-            code = check_code(n, found)
+            n, not_final, gap_note = month_numbers(read, month), not cash_ok(read, found), ""
+            if not_final:
+                n, gap_note = not_final_month(read, found, month, n)
+            code = check_code(n, found, not_final)
             keys = prop_keys(read, found)
             same = [r for r in hist_rows if r["Month"] == month and norm(r["Property"]) in keys]
+            other, how = saved_from_same(hist_rows, read, keys, month, getattr(args, "same_numbers_ok", None))
+            if other:
+                conflicts.append(
+                    f"{prop}: this report was already saved as {other['Property']} ({other['Month']}). One report can't be two "
+                    f"properties. Ask which one it's for. If {other['Property']} was the mistake, save its own report over it "
+                    "first with --revise." if how == "file" else
+                    f"{prop}: every amount for {month} is the same as {other['Property']}'s saved month. Ask: \"Is this one report "
+                    "downloaded twice, or do both properties really have the same numbers?\" If they really match, run again with "
+                    f"--same-numbers-ok \"{prop}\" \"{other['Property']}\".")
+                continue
             if same and any(r["Property"] != prop for r in same):
                 conflicts.append(f"{prop}: {month} is already saved as \"{same[0]['Property']}\", the same property "
                                  "under another name. Use one name for it, then run again.")
@@ -607,15 +722,20 @@ def plan(args, today):
                 conflicts.append(f"{prop} has {len(same)} rows for {month}. Keep one by hand, then run again:\n    "
                                  + "\n    ".join(r["_raw"] for r in same))
                 continue
-            new_row = {"Month": month, "Property": prop, "Source": cell(source_of(read)), "Approved": today,
-                       "Briefing": cell(args.briefing or ""), "Check code": code, "Notes": "", "_extra": []}
-            new_row.update({col: money(n[k]) for k, col in NUM_COLS})
+            new_row = {"Month": month, "Property": prop, "Source": cell(source_of(read, month)), "Approved": today,
+                       "Briefing": cell(args.briefing or ""), "Check code": code, "Notes": gap_note, "_extra": []}
+            new_row.update({col: show(n[k]) for k, col in NUM_COLS})
             if same:
                 old = same[0]
+                was_not_final = any(x.startswith(NOT_FINAL + ":") for x in old["Notes"].split("; "))
+                if not_final and not was_not_final:
+                    conflicts.append(f"{prop}: {month} is already saved as final, and this review is missing numbers. "
+                                     "Keep the saved month, or run the review again with everything it had.")
+                    continue
                 if old["Check code"]:
                     identical = old["Check code"] == code
                 else:  # rows saved before check codes: compare whole dollars, since those were rounded
-                    identical = all(parse_money(old[col]) is not None and round(parse_money(old[col])) == round(n[k])
+                    identical = all(parse_money(old[col]) is not None and n[k] is not None and round(parse_money(old[col])) == round(n[k])
                                     for k, col in NUM_COLS)
                 new_brief = bool(args.briefing) and args.briefing != old["Briefing"]
                 if identical and not (new_brief and old["Briefing"]):
@@ -624,9 +744,28 @@ def plan(args, today):
                         changes.append(f"History: {month} for {prop} is already recorded. Added the briefing link.")
                     else:
                         changes.append(f"History: {month} for {prop} is already recorded. Not changed.")
-                    # An exact replay leaves the watch log alone too, but its findings still say what's present
-                    # this month, so --resolve can't close something still showing up.
+                    # An exact replay leaves the watch log alone too, but its findings still say what's happening
+                    # this month, so --resolve can't close something still going on.
                     replay_present.append((read, found))
+                    continue
+                # Filling in what was missing isn't a correction, as long as no number already saved changes.
+                filled = [col for k, col in NUM_COLS if old[col] == NEEDS and new_row[col] != NEEDS]
+                kept = all(old[col] in (NEEDS, new_row[col]) for k, col in NUM_COLS)
+                if was_not_final and not identical and kept and (filled or not not_final):
+                    done = f"Numbers added {today}" + (f": {', '.join(filled)}" if filled else "") \
+                        + ("" if not_final else f"; Final since {today}")
+                    new_row["Notes"] = "; ".join(x for x in [gap_note, drop_not_final(old["Notes"]), done] if x)
+                    if not args.briefing:
+                        new_row["Briefing"] = old["Briefing"]
+                    new_row["_extra"] = old["_extra"]
+                    hist_rows[hist_rows.index(old)] = new_row
+                    changes.append(f"History: {month} for {prop} is " + ("still not final" if not_final else "now final")
+                                   + f" (net income {new_row['Net income']}, net cash flow {new_row['Net cash flow']}). "
+                                   + (gap_note + "." if not_final else "The missing numbers are in."))
+                    if backfill:
+                        changes.append(f"Older month: watch log not changed. ({prop}: {month} is before {newest}.)")
+                    elif analysed_to == month:
+                        watch_pairs.append((read, found))
                     continue
                 if not args.revise:
                     what = "a different briefing link" if identical else "different numbers or findings"
@@ -638,7 +777,7 @@ def plan(args, today):
                     before = "briefing " + (old["Briefing"] or "none") if identical else "different findings"
                 note = f"Revised {today}; before: {before}" \
                     + (f"; old check code {old['Check code']}" if old["Check code"] else "")
-                new_row["Notes"] = "; ".join(x for x in [old["Notes"], note] if x)
+                new_row["Notes"] = "; ".join(x for x in [gap_note, drop_not_final(old["Notes"]), note] if x)
                 if not args.briefing:
                     new_row["Briefing"] = old["Briefing"]
                 new_row["_extra"] = old["_extra"]
@@ -647,8 +786,9 @@ def plan(args, today):
                                f"net cash flow {new_row['Net cash flow']}). The old values are kept in Notes.")
             else:
                 hist_rows.append(new_row)
-                changes.append(f"History: add {month} for {prop} (net income {new_row['Net income']}, "
-                               f"net cash flow {new_row['Net cash flow']}).")
+                changes.append(f"History: add {month} for {prop}{', not final' if not_final else ''} (net income "
+                               f"{new_row['Net income']}, net cash flow {new_row['Net cash flow']})."
+                               + (f" {gap_note}." if not_final else ""))
             if backfill:
                 changes.append(f"Older month: watch log not changed. ({prop}: {month} is before {newest}.)")
             elif analysed_to != month:
@@ -668,6 +808,7 @@ def plan(args, today):
     # IDs come from both tables so a resolved item's ID is never handed out again.
     next_id = 1 + max([int(ID_RE.match(r["ID"]).group(1)) for r in open_rows + res_rows] + [0])
     seen_ids = set()
+    still_ids = set()  # still happening in this review, so they can't be resolved. A past event the student fixed can.
     for read, found in watch_pairs:
         prop = stored_name(read, found)
         keys = set()
@@ -685,9 +826,12 @@ def plan(args, today):
                     row["Pattern"] = f["pattern"]
             if row:
                 seen_ids.add(row["ID"])
+                if still:
+                    still_ids.add(row["ID"])
                 if row["Last seen"] and month < row["Last seen"]:
                     continue  # the log already has newer evidence for this item
                 before = dict(row)
+                row["Months it happened"] = ", ".join(sorted(months_in(row["Months it happened"]) | happened(f, month)))
                 # Counters only move forward in time, so a replayed or revised month can't inflate them.
                 if month > row["Last seen"]:
                     row["Last seen"] = month
@@ -702,16 +846,27 @@ def plan(args, today):
                     changes.append(f"Watch log: {row['ID']} {f['line']} ({prop}) carried forward, {mr} "
                                    f"{'month' if mr == '1' else 'months'} running, {status}.")
                 continue
-            prior = [r["ID"] for r in res_rows if (r["Property"], r["Item"]) == (prop, item)]
+            was = [r for r in res_rows if (r["Property"], r["Item"]) == (prop, item) and r["Pattern"] in ("", f["pattern"])]
+            # A 12-month report keeps showing an old event for months after it was resolved. That isn't a new one.
+            settled = next((r for r in reversed(was) if already_settled(r, f, month)), None)
+            if settled:
+                changes.append(f"Watch log: {settled['ID']} {f['line']} ({prop}) stays resolved. The report still shows the same "
+                               "past event, nothing newer.")
+                continue
+            prior = [r["ID"] for r in was]
             note = f"recurs {prior[-1]}" if prior else ""
             open_rows.append({"ID": f"W{next_id}", "First seen": month, "Last seen": month, "Property": prop,
                               "Item": item, "Pattern": f["pattern"], "Months running": "1",
                               "Status": status, "Next step": cell(f.get("ask", "")), "Owner": "me", "Due": "",
-                              "Notes": note, "_extra": []})
+                              "Notes": note, "Months it happened": ", ".join(sorted(happened(f, month))), "_extra": []})
             seen_ids.add(f"W{next_id}")
+            if still:
+                still_ids.add(f"W{next_id}")
             changes.append(f"Watch log: new W{next_id} {f['line']} ({prop}), {status}"
                            + (f", {note} (it was resolved before)." if note else "."))
             next_id += 1
+        if not cash_ok(read, found):
+            continue  # an item may be absent only because its numbers are missing, so nothing is marked "not seen"
         for r in open_rows:
             if r["Property"] != prop or (r["Pattern"], r["Item"]) in keys or r["ID"] in seen_ids:
                 continue
@@ -730,22 +885,23 @@ def plan(args, today):
     if pairs and hist_text is not None:
         for read, found in replay_present:
             prop = stored_name(read, found)
-            present = {(f["pattern"], cell(f["line"])) for f in found.get("findings", [])}
+            present = {(f["pattern"], cell(f["line"])) for f in found.get("findings", []) if f.get("stillHappening", True)}
             for r in open_rows:
                 if r["Property"] == prop and ((r["Pattern"], r["Item"]) in present
                                               or (not r["Pattern"] and any(i == r["Item"] for _, i in present))):
-                    seen_ids.add(r["ID"])
+                    still_ids.add(r["ID"])
     for rid in resolve_ids:
         row = next((r for r in open_rows if r["ID"] == rid), None)
         if row is None:
             raise Stop(f"Nothing saved. {rid} isn't in the Open table of the watch log.")
-        if rid in seen_ids:
+        if rid in still_ids:
             raise Stop(f"Nothing saved. {rid} {row['Item']} still shows up in the {month} review, so it can't be "
                        "resolved yet.")
         open_rows.remove(row)
         how = "; ".join(x for x in [f"Confirmed fixed by you on {today}.", row["Notes"]] if x)
         res_rows.append({"ID": rid, "Resolved on": today, "Property": row["Property"], "Item": row["Item"],
-                         "How it was resolved": how, "_extra": row["_extra"]})
+                         "How it was resolved": how, "Pattern": row["Pattern"],
+                         "Months it happened": row["Months it happened"], "_extra": row["_extra"]})
         changes.append(f"Watch log: {rid} {row['Item']} ({row['Property']}) moved to Resolved.")
 
     log_text = replace_table(log_text, ["ID", "First seen"], OPEN_COLS, open_rows)
@@ -812,6 +968,12 @@ def set_save_number(text, number):
     return f"{head}\n\n{line}\n{sep if not rest.startswith(chr(10)) else ''}{rest}"
 
 
+def exact_changes(title, old, new):
+    """The lines a save adds (+) and takes out (-), read from the same text the save writes."""
+    lines = [x for x in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0)][2:]
+    return [f"{title}:"] + ["  " + x[0] + " " + x[1:] for x in lines if x[:1] in "+-" and x[1:].strip()]
+
+
 def write_all(items):
     # Write temp copies first, then swap them in. If a swap fails, put back the files already swapped so the set
     # is never half old and half new.
@@ -848,6 +1010,10 @@ def main():
     ap.add_argument("--month")
     ap.add_argument("--briefing", help="Link or path to the approved Monthly Briefing, saved in the same row")
     ap.add_argument("--revise", action="store_true", help="Replace a month already saved (a correction)")
+    ap.add_argument("--not-final", action="store_true",
+                    help="On the student's yes: save a month whose interest, principal or CapEx is still missing")
+    ap.add_argument("--same-numbers-ok", nargs="+", action="append", default=[], metavar="NAME",
+                    help="The student said these are two properties whose reports really do show the same numbers")
     ap.add_argument("--resolve", action="append", metavar="W#", help="Move a confirmed-fixed item to Resolved")
     ap.add_argument("--rename-property", nargs=2, metavar=("OLD", "NEW"),
                     help="Once, on the student's yes: move rows and watch items saved under OLD to the profile's NEW")
@@ -856,20 +1022,17 @@ def main():
     today = datetime.date.today().isoformat()
     # First save: no history yet. Start each file from the skill's own blank template, so the first save works as
     # written (the documented first save crashed on missing files).
-    started = []
+    # They're read into memory here and created only by an approved save, so a preview or a refused save leaves nothing.
+    started, args.texts = [], {}
     for path, name in ((args.history, "monthly-history.md"), (args.log, "decision-watch-log.md")):
-        if not Path(path).exists():
-            blank = Path(__file__).resolve().parent.parent / "templates" / name
-            if not blank.exists():
+        source = Path(path)
+        if not source.exists():
+            source = Path(__file__).resolve().parent.parent / "templates" / name
+            if not source.exists():
                 sys.exit(f"Nothing saved. {path} doesn't exist, and the blank template {name} isn't in the skill.")
-            Path(path).write_text(blank.read_text(encoding="utf-8"), encoding="utf-8")
             started.append(path)
-    if started and not args.write:
-        # The preview only prints: the blank files it needed are removed again when it ends.
-        import atexit
-        atexit.register(lambda: [Path(x).unlink(missing_ok=True) for x in started])
-    old_log = Path(args.log).read_text(encoding="utf-8")
-    old_hist = Path(args.history).read_text(encoding="utf-8")
+        args.texts[path] = source.read_text(encoding="utf-8")
+    old_log, old_hist = args.texts[args.log], args.texts[args.history]
     if started:
         print("First save: starting " + " and ".join(started) + " from the blank templates.")
     try:
@@ -913,7 +1076,8 @@ def main():
         # One save number for the whole set, higher on every save, so a fresh chat picks the newest set even when
         # it was a correction to an older month.
         number = 1 + max(save_number(old_log), save_number(old_hist or ""))
-        new_id = secrets.token_hex(4)
+        # Worked out from what's being saved, so the preview and the save show the same set ID.
+        new_id = hashlib.sha256(json.dumps([number, old_hist, old_log, hist, log]).encode("utf-8")).hexdigest()[:8]
         log = stamp(log, number, new_id)
         hist = stamp(hist, number, new_id)
         old_prof = Path(args.profile).read_text(encoding="utf-8") if args.profile else None
@@ -934,6 +1098,14 @@ def main():
     print("Saving these changes:" if args.write else "Here's what I'll save once you say yes:")
     for c in changes:
         print("  " + c)
+    if changed:
+        print("Exact entries (+ is added, - is replaced or taken out)"
+              + (":" if args.write else ". Copy every line below into your message, in a code block, before you ask for the yes:"))
+        for title, old, new in (("Monthly History", old_hist, hist), ("Decision & Watch Log", old_log, log),
+                                ("Portfolio Profile", old_prof, prof)):
+            if new is not None:
+                for line in exact_changes(title, old, new):
+                    print("  " + line)
     if args.write and changed:
         try:
             write_all([(Path(args.log), log), (Path(args.history), hist)]

@@ -19,8 +19,10 @@ Fill every [bracket]. Keep it short: the student should read it in about two min
 | | This month | Last 12 months |
 |---|---|---|
 | Did you make money? (net income) | [$, marked "not verified" if its totals couldn't be checked, or "Needs input: [reason]"] | [same] |
-| Net cash flow (the course measure) | [$, or "Needs input: [the missing principal, interest or CapEx, and which months]"] | [$, or "Needs input: [reason]"] |
+| Net cash flow (the course measure). With info missing, call this row "Cash flow" | [$. With info missing: "Needs input: [what]"] | [$. With info missing: the `CASH FLOW` number from the checks, then "Missing: [what, which months]. Your real cash flow is probably lower." With no `CASH FLOW` line: "Needs input: [reason]"] |
 | Did cash go up or down? | [bank change from a beginning and an ending balance, at the start and end of the same period, and the reserve vs target, or "Needs input: a beginning and an ending bank balance"] | |
+
+**More than one property:** paste the table from `combine_properties.py` here, exactly as it printed.
 
 **The three tests:** for each, give the result in plain words if it's Ready, or the status and what's missing.
 - Rent covers operating expenses: [covers it / short in [months] / Needs input: [what] / Didn't tie out: [which total]]

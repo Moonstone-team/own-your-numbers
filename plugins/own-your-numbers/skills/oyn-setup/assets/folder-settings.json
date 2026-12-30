@@ -1,0 +1,11 @@
+{
+  "extraKnownMarketplaces": {
+    "own-your-numbers": {
+      "source": {
+        "source": "github",
+        "repo": "Moonstone-team/own-your-numbers"
+      },
+      "autoUpdate": true
+    }
+  }
+}

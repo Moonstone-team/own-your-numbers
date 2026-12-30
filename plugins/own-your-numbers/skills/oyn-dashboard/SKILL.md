@@ -24,6 +24,7 @@ If this is your first reply in the chat, load the **oyn-agent** skill first and 
 
    `--log` is the Decision & Watch Log as saved (the Markdown file). In a monthly review the dashboard comes after the save, not before: once the briefing is approved and the three files are saved, build it with `--log decision-watch-log.md --status Complete`. If the student asks to see it sooner, build it without `--log` and `--status`, say the watch list and decisions appear after the save, and build it again then.
    `--first` is the finding the briefing says to chase first, by its `id` in `NAME-findings.json`. After an approved briefing, always pass it, so the dashboard and the briefing say the same thing. If the briefing's first step covers two findings, pass the one it names first. With more than one property, name it: `--first "Sample Property:F5"`, once per property. Without it, the dashboard shows the finding with the highest risk.
+   **More than one property:** it uses the same rules as the combined table. If it prints an `ASK` line, the totals with the loan in them say "Needs input" until the student answers. Give it the same `--loans-ok "A" "B"` (or `--loan-file-ok "A" "B"`, or `--same-numbers-ok "A" "B"`) you used for the combined table, and only for an answer they gave.
 3. **Show it.** Open `dashboard.html` as an artifact, or give the student the file to open in their browser.
 4. **Walk them through it,** in this order:
    1. At a Glance: the big numbers, the charts, and where the money went.
@@ -56,7 +57,7 @@ When they ask for **the demo** ("Show me the demo"): open `sample/sample-dashboa
 - **The colors.** Signature red #D00138 only for the title band at the top. Everything else is ivory #FAF6F1, ink #1C1A1A and warm neutrals (#6B625E, #A89A86, #E4DAD1), with green #4A9E6F and red #C75050 kept for good and bad numbers. No navy, no pink. Colors are hard-coded hex values. Don't restyle it.
 - **Blanks stay blank.** They're never zero. Anything that can't be calculated says "Needs input."
 - **No outside scripts, fonts, or libraries.** It works offline.
-- **Cash flow waits for its inputs.** If principal or CapEx isn't known for every month, cash flow and the principal test say "Needs input," never zero.
+- **Cash flow with info missing shows a number and a note.** It's called "Cash flow", never "Net cash flow", and the note says what isn't counted. The operating cash flow, the principal test and the freedom number still say "Needs input," never zero. When an amount is in doubt (a total didn't tie out, or the interest may be the whole payment), there's no cash flow number at all.
 - **Private.** The student's numbers stay in their file and their account. Don't publish or share it unless they ask.
 - **Unverified means unverified.** If the report had no totals to check against, the dashboard says "Unverified" and "Not verified: no report totals to check against." Say so plainly and ask for the export with totals.
 - **The build refuses a mismatched pair** (a reader file and a checks file from different reports) and any number that isn't real (NaN, infinity). Re-run the review instead of forcing it.

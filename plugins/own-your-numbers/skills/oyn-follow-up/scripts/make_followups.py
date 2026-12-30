@@ -63,6 +63,7 @@ PIECE_SEP = re.compile(r",?\s+[|;~+\-‒–—−]*\s*|\s*[|;~+]+\s*")
 
 
 KEEP_KEYS = {"id", "labelKeys", "runId", "checksId", "sourceId", "setId", "findingId", "finding", "to", "cc", "email", "name",
+             "fileId", "figures", "paymentFigures", "extrasId",
              "profileProperty",
              # Ids and hashes only. File names, titles and scope lines are shown to the student, so they're masked like
              # any label; the scripts compare them masked on both sides.
